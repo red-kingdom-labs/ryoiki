@@ -166,6 +166,29 @@ private func expectInvalid(_ source: String, field: String) throws {
     }
 }
 
+@Test func `canonically equivalent task names cannot hide a blank command`() throws {
+    let tasks = """
+    \(minimal)
+    [tasks]
+    "\u{e9}" = ""
+    "e\u{301}" = "echo second"
+    """
+    try expectInvalid(tasks, field: "tasks.\"é\"")
+}
+
+@Test func `canonically equivalent service names cannot overwrite another service`() throws {
+    let services = """
+    \(minimal)
+    [services."\u{e9}"]
+    command = "first"
+    ready = { tcp = 80, timeout = '1s' }
+    [services."e\u{301}"]
+    command = "second"
+    ready = { tcp = 81, timeout = '1s' }
+    """
+    try expectInvalid(services, field: "services.\"é\"")
+}
+
 @Test func `the invalid README example identifies the port`() throws {
     try expectInvalid(readmeExample(containing: "tcp = 0"), field: "services.web.ready.tcp")
 }

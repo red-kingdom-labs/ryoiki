@@ -148,9 +148,12 @@ containerfile = "dev/Containerfile"
   integer from 1 to 65535. Always supply a `timeout` in positive whole
   seconds, such as `"30s"`. The seconds must fit in a signed 64-bit integer.
 
-The loader rejects unknown fields and hook names. It distinguishes a missing
-or unreadable file from malformed TOML and invalid settings. Errors include
-the file path and the parser location when available or the invalid field.
+Task names must be unique after Unicode normalization. The same rule applies
+to service names. The loader rejects unknown fields and hook names.
+
+Errors distinguish missing and unreadable files, malformed TOML and invalid
+settings. They include the file path and the parser location when available
+or the invalid field.
 
 For example, this file is valid TOML but fails validation at
 `services.web.ready.tcp`. Change `0` to the port the server listens on.

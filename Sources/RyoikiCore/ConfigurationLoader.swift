@@ -18,16 +18,19 @@ package extension ProjectConfiguration {
             throw ConfigurationError(file: file, problem: .unreadable(error.localizedDescription))
         }
 
+        let document: TOMLTable
         let values: [String: Any]
         do {
             // TOMLTable parses values lazily. Materialize them before checking the project schema.
-            values = try Dictionary(TOMLTable(source: data))
+            document = try TOMLTable(source: data)
+            values = try Dictionary(document)
         } catch {
             throw ConfigurationError(file: file, problem: .malformed(error.description))
         }
 
         let root = Table(file: file, path: "", values: values)
         try root.checkKeys(["environment", "hooks", "services", "tasks"])
+        try root.checkDistinctNames(in: document)
         return try ProjectConfiguration(
             environment: root.table("environment").environment(),
             hooks: root.table("hooks", optional: true).hooks(),
@@ -54,6 +57,21 @@ private struct Table {
     func checkKeys(_ allowed: Set<String>) throws {
         if let key = values.keys.filter({ !allowed.contains($0) }).min() {
             throw invalid(field(key), "Unknown field.")
+        }
+    }
+
+    /// TOML can distinguish spellings that Swift String keys consider equal. Inspect
+    /// the original names so dictionary conversion cannot silently hide a definition.
+    func checkDistinctNames(in document: TOMLTable) throws {
+        for section in ["services", "tasks"] {
+            guard let table = try? document.table(forKey: section) else { continue }
+            var seen = Set<String>()
+            for name in table.keys where !seen.insert(name).inserted {
+                throw invalid(
+                    "\(section).\(name.debugDescription)",
+                    "Names must be unique after Unicode normalization.",
+                )
+            }
         }
     }
 
