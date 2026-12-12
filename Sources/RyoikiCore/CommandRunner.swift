@@ -23,15 +23,18 @@ func runCommand(_ command: String, _ arguments: [String], in directory: URL) thr
         throw WorkspaceError.providerFailed(command, error.localizedDescription)
     }
 
-    // Drain both pipes concurrently so a full stderr buffer cannot block stdout.
+    // The caller can be blocking a Swift task while reading stdout. Drain stderr
+    // on a dedicated thread so a saturated worker pool cannot stall both pipes.
     let errors = Mutex(Data())
-    let readErrors = DispatchWorkItem {
-        let data = diagnostics.fileHandleForReading.readDataToEndOfFile()
+    let finished = DispatchSemaphore(value: 0)
+    let errorHandle = diagnostics.fileHandleForReading
+    Thread.detachNewThread {
+        let data = errorHandle.readDataToEndOfFile()
         errors.withLock { $0 = data }
+        finished.signal()
     }
-    DispatchQueue.global().async(execute: readErrors)
     let data = output.fileHandleForReading.readDataToEndOfFile()
-    readErrors.wait()
+    finished.wait()
     process.waitUntilExit()
 
     guard process.terminationReason == .exit, process.terminationStatus == 0 else {
