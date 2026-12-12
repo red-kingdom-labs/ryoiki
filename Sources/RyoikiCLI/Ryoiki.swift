@@ -10,5 +10,6 @@ struct Ryoiki: ParsableCommand {
         abstract: "Isolated development environments for jj workspaces and Git worktrees on macOS.",
         discussion: "Ryoiki is in development. Environment management is not available yet.",
         version: "0.1.0-dev",
+        subcommands: [Status.self],
     )
 }

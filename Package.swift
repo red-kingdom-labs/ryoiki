@@ -14,12 +14,15 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.8.2"),
     ],
     targets: [
+        .target(name: "RyoikiCore"),
         .executableTarget(
             name: "RyoikiCLI",
             dependencies: [
+                "RyoikiCore",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],
         ),
+        .testTarget(name: "RyoikiCoreTests", dependencies: ["RyoikiCore"]),
         .testTarget(name: "RyoikiCLITests", dependencies: ["RyoikiCLI"]),
     ],
 )

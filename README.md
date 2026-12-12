@@ -6,8 +6,37 @@ The goal is to let coding agents work in parallel on the same repository
 without competing for ports or interfering with each other’s services and data.
 
 > [!NOTE]
-> Ryoiki is in early development. The CLI currently supports `--help` and
-> `--version`. Workspace management and `ryoiki.toml` are still proposals.
+> Ryoiki is in early development. You can identify the current workspace
+> with `ryoiki status`. Environment management and `ryoiki.toml` are still
+> proposals.
+
+## Identify the current workspace
+
+Run `ryoiki status` from the root of a working copy or any subdirectory.
+It finds the nearest checkout and prints its absolute path. If jj and Git
+manage the same checkout, Ryoiki uses jj and includes the workspace name.
+
+```console
+$ ryoiki status
+Root: /work/fix-login
+Provider: jj
+Workspace: fix-login
+```
+
+A Git worktree has its own root, even when it shares a commit with another
+worktree or has a detached HEAD.
+
+```console
+$ ryoiki status
+Root: /work/add-index
+Provider: git
+```
+
+The command uses the selected provider's CLI on your `PATH`. It leaves your
+working copy unchanged and needs no `ryoiki.toml` or container service.
+Outside a working copy it prints an error to stderr and exits with code 1.
+If the selected provider fails, Ryoiki reports the failure and exits with
+code 1 without switching to another checkout or provider.
 
 ## One repository, two agents
 
@@ -44,9 +73,8 @@ behind workspace isolation, service startup, and recovery.
 
 ## Proposed workflow
 
-Ryoiki will use the current directory to find the workspace, preferring
-`jj` when both Jujutsu and Git manage the same checkout. Start in an existing
-workspace or create one with `jj`.
+The planned environment commands will use the working copy shown by
+`ryoiki status`. Start in an existing workspace or create one with `jj`.
 
 ```sh
 jj workspace add ../fix-login
@@ -127,6 +155,7 @@ mise install --locked
 mise run doctor
 mise run build
 mise run run -- --help
+mise run run -- status
 ```
 
 Run `mise run check` before submitting changes. It runs the same formatting,
@@ -136,7 +165,7 @@ lint, and unit test checks as CI.
 | --- | --- |
 | `mise run format` | Apply Swift formatting |
 | `mise run test` | Run the Swift Testing suite |
-| `mise run test:integration` | Verify the built CLI’s output and exit codes |
+| `mise run test:integration` | Check the built CLI in temporary jj and Git repositories |
 | `mise run test:coverage` | Generate a coverage report and print its path |
 | `mise run build:release` | Build the optimized executable |
 | `mise run clean` | Remove SwiftPM build artifacts |

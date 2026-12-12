@@ -5,9 +5,10 @@ agents can work on the same repository, run the same commands, and use the
 same service ports without sharing a database.
 
 > [!NOTE]
-> The [Swift package](../Package.swift) currently builds a
-> [CLI](../Sources/RyoikiCLI/Ryoiki.swift) with help and version output.
-> The following sections describe the planned architecture.
+> The [CLI](../Sources/RyoikiCLI/Status.swift) uses
+> [RyoikiCore](../Sources/RyoikiCore/Workspace.swift) to discover the current
+> workspace for `ryoiki status`. Durable identity and environment management
+> are still in design.
 
 ## One environment per workspace
 
@@ -16,12 +17,17 @@ A **workspace** is a Jujutsu (`jj`) workspace or a Git worktree. An
 with that workspace. The repository defines the environment in `ryoiki.toml`
 and can supply a `Containerfile` to build a custom image.
 
-Ryoiki discovers the workspace from the current directory, including when
-the user runs a command from a subdirectory. Developers can use existing
-workspaces without creating them through Ryoiki. In a colocated checkout,
-`jj` takes precedence over Git.
+Ryoiki walks up from the current directory to the nearest `.jj` or `.git`
+entry. In a colocated checkout, `jj` takes precedence. The selected
+[workspace provider](../Sources/RyoikiCore/WorkspaceProvider.swift) verifies
+the root with its CLI. If verification fails, discovery stops there.
 
-The workspace owns the environment across revisions. A developer can run
+For jj, Ryoiki reads workspace metadata without snapshotting the working
+copy and matches the physical root to a single workspace name. For Git,
+it asks for the worktree's top-level directory. Neither lookup depends
+on a bookmark, branch or commit.
+
+The workspace will own the environment across revisions. A developer can run
 `jj new`, rebase a change, or work without a bookmark and keep the same
 database. Two workspaces at the same revision still get separate databases.
 
@@ -64,9 +70,9 @@ Swift Argument Parser handles the command line. The environment manager
 uses Swift protocols so we can test lifecycle decisions without starting a
 VM or changing a real repository.
 
-- The **workspace provider** resolves the workspace root and identity.
-  The Jujutsu provider uses `jj` workspace commands and structured templates.
-  A separate provider handles Git worktrees.
+- The **workspace provider** resolves the root and, for jj, the workspace
+  name. The environment manager will need a durable identity to associate
+  resources with that working copy.
 - **Local state** tracks which resources belong to each workspace and whether
   setup succeeded for its current data. SQLite is the proposed store. The
   manager checks those records against the runtime on each invocation so it

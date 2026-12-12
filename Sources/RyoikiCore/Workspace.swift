@@ -1,0 +1,62 @@
+// Copyright 2026 Duncan Hill
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+
+package struct Workspace: Equatable {
+    package enum Provider: Equatable {
+        case jujutsu(name: String)
+        case git
+    }
+
+    package let root: URL
+    package let provider: Provider
+
+    package static func discover(from directory: URL) throws -> Workspace {
+        try discover(from: directory, run: runCommand)
+    }
+
+    static func discover(from directory: URL, run: CommandRunner) throws -> Workspace {
+        let providers: [any WorkspaceProvider] = [JJProvider(), GitProvider()]
+        guard var root = directory.physicalDirectory else {
+            throw WorkspaceError.cannotInspect(directory, "Cannot resolve the directory path.")
+        }
+        while true {
+            // Search by directory first. jj wins only when the markers share a root.
+            for provider in providers {
+                let marker = root.appending(path: ".\(provider.command)")
+                guard try exists(marker) else { continue }
+                return try provider.resolve(at: root, run: run)
+            }
+            guard root.path != "/" else { throw WorkspaceError.notFound }
+            root.deleteLastPathComponent()
+        }
+    }
+
+    private static func exists(_ marker: URL) throws -> Bool {
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: marker.path)
+            return true
+        } catch CocoaError.fileReadNoSuchFile {
+            return false
+        } catch {
+            throw WorkspaceError.cannotInspect(marker, error.localizedDescription)
+        }
+    }
+}
+
+extension URL {
+    /// Foundation's resolvingSymlinksInPath() strips /private on macOS.
+    /// Keep the same physical roots as jj, Git and pwd -P.
+    var physicalDirectory: URL? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return URL(filePath: String(cString: resolved), directoryHint: .isDirectory)
+    }
+}
+
+package enum WorkspaceError: Error, Equatable {
+    case notFound
+    case cannotInspect(URL, String)
+    case providerFailed(String, String)
+}

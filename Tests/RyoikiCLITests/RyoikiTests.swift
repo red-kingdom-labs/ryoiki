@@ -8,6 +8,14 @@ import Testing
     let help = Ryoiki.helpMessage()
     #expect(help.contains("USAGE: ryoiki"))
     #expect(help.contains("--version"))
+    #expect(help.contains("status"))
+}
+
+@Test func `status parses as a subcommand without arguments`() throws {
+    #expect(try Ryoiki.parseAsRoot(["status"]) is Status)
+    #expect(throws: (any Error).self) {
+        try Ryoiki.parseAsRoot(["status", "unexpected"])
+    }
 }
 
 @Test func `no arguments show help`() throws {
