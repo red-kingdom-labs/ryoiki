@@ -5,7 +5,7 @@ import Foundation
 @testable import RyoikiCore
 import Testing
 
-private func withDirectory(_ body: (URL) throws -> Void) throws {
+func withDirectory(_ body: (URL) throws -> Void) throws {
     let files = FileManager.default
     let parent = try #require(files.temporaryDirectory.physicalDirectory)
     let root = parent.appending(path: "workspace \(UUID())")
