@@ -8,6 +8,9 @@ it or when `jj` doesn’t support the operation.
 
 ## Development
 
+See [Architecture](docs/architecture.md) for the design decisions and open
+questions about workspace and container management.
+
 Use `mise install --locked` to install the pinned development tools. The Swift
 compiler and macOS SDK come from Xcode.
 

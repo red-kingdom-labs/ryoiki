@@ -39,6 +39,9 @@ mounts the working directory into the container so both sides see the same
 source files. Builds, tests, and services run inside the container. The agent
 retains its usual permissions on the Mac.
 
+See the [architecture overview](docs/architecture.md) for the design decisions
+behind workspace isolation, service startup, and recovery.
+
 ## Proposed workflow
 
 Ryoiki will use the current directory to find the workspace, preferring
