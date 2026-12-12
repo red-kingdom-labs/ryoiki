@@ -4,7 +4,7 @@
 
 set -eu
 
-cli=$1
+cli=$(realpath "$1")
 help=$("$cli" --help)
 default_output=$("$cli")
 version=$("$cli" --version)
@@ -23,3 +23,115 @@ if [ "$status" -ne 64 ] || ! printf '%s\n' "$error" | grep -q 'Unknown option'; 
     echo "Expected an unknown option to report a usage error on stderr and exit 64." >&2
     exit 1
 fi
+
+# Run the built binary from real working copies with isolated user settings.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+tmp=$(realpath "$tmp")
+export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/.config"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export JJ_CONFIG="$tmp/jj.toml" JJ_USER=Tester JJ_EMAIL=test@example.invalid
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
+mkdir -p "$HOME" "$tmp/repos"
+: >"$JJ_CONFIG"
+
+check_status() {
+    result=0
+    (cd "$1" && "$cli" status) >"$tmp/out" 2>"$tmp/err" || result=$?
+    if [ "$result" -ne "$2" ] || ! diff -u "$tmp/expected" "$tmp/out" || ! diff -u "$tmp/diagnostic" "$tmp/err"; then
+        echo "Unexpected status output or exit $result in $1" >&2
+        cat "$tmp/err" >&2
+        exit 1
+    fi
+}
+
+check_workspace() {
+    printf 'Root: %s\nProvider: %s\n' "$1" "$2" >"$tmp/expected"
+    if [ "$2" = jj ]; then
+        printf 'Workspace: %s\n' "$3" >>"$tmp/expected"
+    fi
+    : >"$tmp/diagnostic"
+    check_status "$1" 0
+    check_status "$1/one/two" 0
+}
+
+: >"$tmp/expected"
+echo 'Error: No jj workspace or Git worktree found.' >"$tmp/diagnostic"
+check_status "$tmp/repos" 1
+
+colocated="$tmp/repos/colocated"
+additional="$tmp/repos/extra workspace"
+regular="$tmp/repos/git checkout"
+linked="$tmp/repos/detached"
+(cd "$tmp/repos" && jj --quiet git init --colocate "$colocated")
+(cd "$colocated" && jj --quiet workspace add --name feature "$additional")
+test -d "$colocated/.git"
+test ! -e "$additional/.git"
+
+git init -q "$regular"
+echo tracked >"$regular/file"
+git -C "$regular" add file
+git -C "$regular" -c user.name=Tester -c user.email=test@example.invalid commit -qm initial
+git -C "$regular" worktree add -q --detach "$linked" HEAD
+test -f "$linked/.git"
+for root in "$colocated" "$additional" "$regular" "$linked"; do
+    mkdir -p "$root/one/two"
+    echo "uncommitted $root" >"$root/file"
+done
+
+snapshot() {
+    (cd "$colocated" && jj --ignore-working-copy op log -n 1 -G -T 'id ++ "\n"')
+    for checkout in "$regular" "$linked"; do
+        git -C "$checkout" rev-parse HEAD
+        (cd "$checkout" && cksum "$(git rev-parse --git-path index)")
+    done
+    find "$HOME" "$tmp/repos" -name .git -prune -o -name .jj -prune -o -print | sort
+    cksum "$colocated/file" "$additional/file" "$regular/file" "$linked/file"
+}
+
+snapshot >"$tmp/before"
+check_workspace "$colocated" jj default
+check_workspace "$additional" jj feature
+# Git discovery works when only the system tools are on PATH.
+(
+    export PATH=/usr/bin:/bin
+    check_workspace "$regular" git
+    check_workspace "$linked" git
+)
+snapshot >"$tmp/after"
+diff -u "$tmp/before" "$tmp/after"
+
+# User template aliases must not override the provider's workspace fields.
+cat >>"$JJ_CONFIG" <<'CONFIG'
+[template-aliases]
+name = '"custom alias"'
+root = '"/unrelated"'
+CONFIG
+check_workspace "$additional" jj feature
+
+# Multiple workspaces may even be editing the same working-copy commit.
+sibling="$tmp/repos/sibling"
+(cd "$colocated" && jj --quiet workspace add --name sibling "$sibling")
+(cd "$sibling" && jj --quiet edit default@)
+mkdir -p "$sibling/one/two"
+check_workspace "$sibling" jj sibling
+
+# An unrelated missing root must not invalidate this checkout.
+(cd "$sibling" && jj --quiet new)
+mv "$sibling" "$tmp/repos/moved"
+check_workspace "$colocated" jj default
+
+# Swapped directories leave valid paths pointing at the wrong workspaces.
+mv "$additional" "$sibling"
+mv "$tmp/repos/moved" "$additional"
+: >"$tmp/expected"
+echo "Error: jj workspace discovery failed. Expected one workspace for $additional, found 0." >"$tmp/diagnostic"
+check_status "$additional" 1
+
+# A failed jj provider must not silently select the colocated Git worktree.
+mkdir "$tmp/bin"
+printf '%s\n' '#!/bin/sh' 'echo "broken checkout" >&2' 'exit 3' >"$tmp/bin/jj"
+chmod +x "$tmp/bin/jj"
+: >"$tmp/expected"
+echo 'Error: jj workspace discovery failed. broken checkout' >"$tmp/diagnostic"
+PATH="$tmp/bin:$PATH" check_status "$colocated/one/two" 1
