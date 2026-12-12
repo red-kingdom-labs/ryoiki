@@ -1,0 +1,53 @@
+[tools]
+jj = "0.43.0"
+swiftformat = "0.62.1"
+swiftlint = "0.65.0"
+
+[tasks.doctor]
+description = "Check the Mac, Swift toolchain, and development tools"
+run = "sh scripts/doctor"
+
+[tasks.build]
+description = "Build the debug CLI"
+run = "swift build"
+
+[tasks."build:release"]
+description = "Build the optimized CLI"
+run = "swift build -c release"
+
+[tasks.run]
+description = "Run the CLI with forwarded arguments"
+run = "swift run ryoiki"
+
+[tasks.test]
+description = "Run the Swift Testing suite"
+run = "swift test"
+
+[tasks."test:integration"]
+description = "Check the built CLI's output and exit codes"
+depends = ["build"]
+run = 'sh scripts/test-cli "$(swift build --show-bin-path)/ryoiki"'
+
+[tasks."test:coverage"]
+description = "Run tests with coverage and print the report path"
+run = ["swift test --enable-code-coverage", "swift test --show-codecov-path"]
+
+[tasks.format]
+description = "Format Swift sources, tests, and the package manifest"
+run = "swiftformat Package.swift Sources Tests"
+
+[tasks."format:check"]
+description = "Check Swift formatting without editing files"
+run = "swiftformat --lint Package.swift Sources Tests"
+
+[tasks.lint]
+description = "Treat SwiftLint warnings as errors"
+run = "swiftlint lint --strict"
+
+[tasks.check]
+description = "Run formatting checks, lint, and unit tests"
+depends = ["format:check", "lint", "test"]
+
+[tasks.clean]
+description = "Clean SwiftPM build artifacts"
+run = "swift package clean"

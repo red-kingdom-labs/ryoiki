@@ -1,0 +1,36 @@
+#!/bin/sh
+# Copyright 2026 Duncan Hill
+# SPDX-License-Identifier: Apache-2.0
+
+set -eu
+
+if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
+    echo "Ryoiki requires an Apple silicon Mac running a native arm64 shell." >&2
+    exit 1
+fi
+
+os_version=$(sw_vers -productVersion)
+if [ "${os_version%%.*}" -lt 26 ]; then
+    echo "Ryoiki requires macOS 26 or later. Found $os_version." >&2
+    exit 1
+fi
+
+echo "macOS $os_version (arm64)"
+xcrun --sdk macosx --show-sdk-path
+swift --version
+swift package dump-package >/dev/null
+jj --version
+git --version
+printf 'SwiftFormat '
+swiftformat --version
+printf 'SwiftLint '
+swiftlint version
+
+if command -v container >/dev/null 2>&1; then
+    container --version
+    if ! container system status >/dev/null 2>&1; then
+        echo "Apple container service unavailable. Check 'container system status'." >&2
+    fi
+else
+    echo "Apple container is missing. You can still build and test the CLI." >&2
+fi

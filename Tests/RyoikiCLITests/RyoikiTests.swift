@@ -1,0 +1,28 @@
+// Copyright 2026 Duncan Hill
+// SPDX-License-Identifier: Apache-2.0
+
+@testable import RyoikiCLI
+import Testing
+
+@Test func `help uses executable name`() {
+    let help = Ryoiki.helpMessage()
+    #expect(help.contains("USAGE: ryoiki"))
+    #expect(help.contains("--version"))
+}
+
+@Test func `no arguments show help`() throws {
+    var command = try Ryoiki.parse([])
+    do {
+        try command.run()
+        Issue.record("Expected the root command to display help")
+    } catch {
+        #expect(Ryoiki.exitCode(for: error).rawValue == 0)
+        #expect(Ryoiki.message(for: error).contains("USAGE: ryoiki"))
+    }
+}
+
+@Test func `unknown options are rejected`() {
+    #expect(throws: (any Error).self) {
+        try Ryoiki.parse(["--unknown-option"])
+    }
+}

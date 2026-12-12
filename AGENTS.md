@@ -6,6 +6,15 @@ Prefer Jujutsu (`jj`) for version control in this repository, including
 `jj status`, `jj diff`, and `jj log`. Use Git directly when the user requests
 it or when `jj` doesn’t support the operation.
 
+## Development
+
+Use `mise install --locked` to install the pinned development tools. The Swift
+compiler and macOS SDK come from Xcode.
+
+Run `mise run check` before committing. It checks formatting, runs SwiftLint,
+and executes the unit tests. Use `mise run format` to apply formatting and
+`mise run test:integration` to check the built CLI.
+
 ## Source file headers
 
 Use the [short Apache 2.0 header](https://www.apache.org/foundation/license-faq.html#apply)

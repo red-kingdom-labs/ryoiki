@@ -6,8 +6,8 @@ The goal is to let coding agents work in parallel on the same repository
 without competing for ports or interfering with each other’s services and data.
 
 > [!NOTE]
-> Ryoiki is in the design stage. The commands and configuration below are
-> proposals. There’s no CLI to install yet.
+> Ryoiki is in early development. The CLI currently supports `--help` and
+> `--version`. Workspace management and `ryoiki.toml` are still proposals.
 
 ## One repository, two agents
 
@@ -54,7 +54,7 @@ ryoiki run test
 ryoiki exec -- mix test --failed
 ```
 
-## Project configuration
+## Proposed project configuration
 
 Check a `ryoiki.toml` into the repository so every workspace starts with the
 same configuration. In this Phoenix example, the project’s `Containerfile`
@@ -109,6 +109,36 @@ succeeds. Rebuilding the container with the same data preserves that record.
 Tasks run on demand inside the current workspace’s container. In the example
 above, `ryoiki run test` runs `mix test`. Use `ryoiki exec --` for a one-off
 command that isn’t defined in `[tasks]`.
+
+## Developing Ryoiki
+
+Use an Apple silicon Mac running macOS 26 or later with Xcode 26 or later
+and [mise](https://mise.jdx.dev/). Xcode provides Swift and the macOS SDK.
+Mise installs `jj`, SwiftFormat, and SwiftLint. You can build and test the
+CLI without starting Apple’s `container` service.
+
+From the repository root, install the pinned tools and try the CLI.
+
+```sh
+mise install --locked
+mise run doctor
+mise run build
+mise run run -- --help
+```
+
+Run `mise run check` before submitting changes. It runs the same formatting,
+lint, and unit test checks as CI.
+
+| Command | Purpose |
+| --- | --- |
+| `mise run format` | Apply Swift formatting |
+| `mise run test` | Run the Swift Testing suite |
+| `mise run test:integration` | Verify the built CLI’s output and exit codes |
+| `mise run test:coverage` | Generate a coverage report and print its path |
+| `mise run build:release` | Build the optimized executable |
+| `mise run clean` | Remove SwiftPM build artifacts |
+
+Use `mise tasks` to list all available tasks.
 
 ## Behind the name
 

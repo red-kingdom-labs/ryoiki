@@ -1,0 +1,25 @@
+#!/bin/sh
+# Copyright 2026 Duncan Hill
+# SPDX-License-Identifier: Apache-2.0
+
+set -eu
+
+cli=$1
+help=$("$cli" --help)
+default_output=$("$cli")
+version=$("$cli" --version)
+if [ "$default_output" != "$help" ] || ! printf '%s\n' "$help" | grep -q '^USAGE: ryoiki'; then
+    echo "Expected the bare command and --help to print the same usage." >&2
+    exit 1
+fi
+if [ -z "$version" ]; then
+    echo "Expected --version to print a version." >&2
+    exit 1
+fi
+
+status=0
+error=$("$cli" --unknown-option 2>&1 >/dev/null) || status=$?
+if [ "$status" -ne 64 ] || ! printf '%s\n' "$error" | grep -q 'Unknown option'; then
+    echo "Expected an unknown option to report a usage error on stderr and exit 64." >&2
+    exit 1
+fi
