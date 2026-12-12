@@ -7,8 +7,8 @@ same service ports without sharing a database.
 > [!NOTE]
 > The [CLI](../Sources/RyoikiCLI/Status.swift) uses
 > [RyoikiCore](../Sources/RyoikiCore/Workspace.swift) to discover the current
-> workspace for `ryoiki status`. Durable identity and environment management
-> are still in design.
+> workspace for `ryoiki status`. The command is read-only. The identity
+> checks and environment commands described below are planned features.
 
 ## One environment per workspace
 
@@ -24,12 +24,13 @@ the root with its CLI. If verification fails, discovery stops there.
 
 For jj, Ryoiki reads workspace metadata without snapshotting the working
 copy and matches the physical root to a single workspace name. For Git,
-it asks for the worktree's top-level directory. Neither lookup depends
-on a bookmark, branch or commit.
+it asks for the worktree's top-level directory. Discovery needs no
+bookmark or branch.
 
 The workspace will own the environment across revisions. A developer can run
 `jj new`, rebase a change, or work without a bookmark and keep the same
-database. Two workspaces at the same revision still get separate databases.
+database. Switching Git branches or detaching HEAD also preserves the
+environment. Two workspaces at the same revision get separate databases.
 
 ## What runs where
 
@@ -71,8 +72,8 @@ uses Swift protocols so we can test lifecycle decisions without starting a
 VM or changing a real repository.
 
 - The **workspace provider** resolves the root and, for jj, the workspace
-  name. The environment manager will need a durable identity to associate
-  resources with that working copy.
+  name. Before selecting resources, the environment manager will verify
+  [workspace identity](#workspace-identity).
 - **Local state** tracks which resources belong to each workspace and whether
   setup succeeded for its current data. SQLite is the proposed store. The
   manager checks those records against the runtime on each invocation so it
@@ -82,14 +83,101 @@ VM or changing a real repository.
   so Ryoiki needs no background daemon. A Swift API client could replace the
   CLI integration later without changing lifecycle logic.
 
+## Workspace identity
+
+Suppose you move a worktree from `blue` to `green`. Once Ryoiki verifies
+the move, your database should follow you to `green`. If you then create
+a new worktree at `blue`, it should start with its own data, even if both
+worktrees point to the same commit.
+
+An environment command will check three sources of evidence before it
+selects any data. The [examples](#reproducing-the-identity-checks) show
+why each check matters.
+
+1. **A marker in the working copy's metadata.** On first registration,
+   Ryoiki will write a versioned marker containing a random UUID. For jj
+   it goes under the local `.jj`. For Git it goes in the directory returned
+   by `git rev-parse --absolute-git-dir`. A linked worktree has its own Git
+   directory. Using the common directory for every marker would give
+   siblings the same identity.
+2. **An independent record on the Mac.** The record pairs the UUID and
+   provider with the volume UUID and file IDs of the root, local metadata
+   directory and repository directory (the resolved `.jj/repo` or Git
+   common directory). For jj, include the `.jj/working_copy` directory
+   too. Its `checkout` file ID can change even during a bookmark rename.
+   Keep the last verified path and workspace name to detect conflicts.
+3. **Current provider records.** For Git, verify the registered root. For a
+   linked worktree, also check that the Git directory points back to this
+   worktree's `.git` file. For jj, verify both the physical root and the
+   workspace name, including the shared commit check below.
+
+Writing a marker lets Ryoiki detect a replaced ID even if the root
+directory survives. Copying a checkout can duplicate its marker. The
+directory IDs distinguish the copy even if the original has disappeared.
+
+### When two jj workspaces edit the same commit
+
+Two workspaces can have distinct working-copy commits on the same parent.
+When they edit the **same working-copy commit**, jj can report both
+as current. After a directory swap, stale root records can then make
+`ryoiki status` report the other workspace's name. Restoring the wrong
+`checkout` file in place can even change which workspace jj operates on
+while leaving the marker and directory IDs intact.
+
+When exactly one workspace matches the current commit and its registered
+root and name agree with discovery, save the full jj operation ID in the
+host record. If a later lookup finds several candidates, use the existing
+pairing to query jj from this directory at that saved operation. Require
+exactly one name matching both the host record and current discovery.
+If the current operation changes during verification, stop.
+
+This checks which name jj associates with the local working copy. The UUID
+and directory IDs still have to match. On first use with a shared target,
+or if the saved operation is unavailable or inconclusive, stop. Never use
+a command that changes a working copy to determine ownership.
+
+### Choosing an environment
+
+| Decision | Required evidence | Effect |
+| --- | --- | --- |
+| Reuse | One active record matches the marker, provider and directory IDs. All checks agree. | Keep the UUID and data across revisions, an unambiguous rename or a move on the same volume. |
+| Start fresh | The provider verifies a new checkout. It has no marker or conflicting claims. Neither the root nor the private metadata directory matches a known owner. | Allocate a new UUID. Keep any former owner's record and data separate. |
+| Stop | Neither decision is safe, or a provider check fails. | Select no data. Report the conflicting paths, names and IDs without making repairs. |
+
+Stop if a known root loses its marker or changes provider, if a marker is
+copied, invalid or duplicated, or if host state is unavailable. An occupied
+old path during a move or an unexplained change of both path and name also
+requires confirmation. Stop on a cross-volume move because the directory
+IDs can no longer establish continuity.
+
+### Recovering ownership
+
+Preserve both working copies and their edits. Verify which directory
+belongs to each owner before changing anything.
+
+- **Stale jj roots.** Undo a directory swap or restore the moved directory
+  to its registered location. Check both workspaces again. Renaming a
+  workspace alone can leave the registered path stale.
+- **Stale Git link.** For a verified move, run
+  `git worktree repair <new-path>` from the main worktree, then check the
+  registration and backlink again.
+- **Copy or lost metadata.** Register a copy independently. If ownership
+  remains uncertain, require an explicit choice to start with separate
+  data or reclaim a specific inactive environment after independently
+  verifying its owner. Never transfer data from a competing live owner.
+
+The marker format, storage engine, atomic registration and locking,
+recovery commands and lifecycle integration remain implementation work.
+
 ## Startup and recovery
 
 Consider the [Phoenix configuration in the README][example]. The proposed
 `ryoiki up` command follows this sequence.
 
-1. Resolve the workspace and load its configuration. Serialize startup for
-   that workspace so simultaneous calls cannot initialize it twice. Return
-   immediately if the environment is already healthy.
+1. Resolve the workspace and load its configuration. Serialize registration
+   and startup so simultaneous calls cannot initialize the workspace twice.
+   Verify ownership. If the selected environment is already healthy,
+   return immediately.
 2. Build or fetch the image if needed. Start or resume the container with
    the workspace and its data mounted. Run `prepare` to fetch dependencies.
 3. Start infrastructure services and wait for their readiness checks.
@@ -114,10 +202,98 @@ signals, and exit status so agents and shell scripts can use the result
 directly. Projects can delegate tasks to tools such as `mise` inside the
 container without requiring every project to use the same tool manager.
 
+## Reproducing the identity checks
+
+These examples show the provider and filesystem evidence on macOS.
+Run each example in a **new, empty disposable directory** with `jj`, `git`
+and the built `ryoiki` on your `PATH`. The numbers printed by `stat` are
+file IDs. The examples use one APFS volume and create no environments.
+
+### Shared jj commit and swapped directories
+
+```sh
+jj git init --colocate project
+(cd project && jj workspace add --name blue ../blue)
+(cd project && jj workspace add --name red ../red)
+saved=$(cd blue && jj --ignore-working-copy --at-op=@ op log -n 1 -G -T 'self.id()')
+(cd red && jj edit blue@)
+
+inspect_jj() (
+    cd "$1" || exit 1
+    stat -f '%i %N' . .jj
+    ryoiki status
+    names='if(self.target().current_working_copy(), json(self.name()) ++ "\n")'
+    echo 'Current candidates'
+    jj --ignore-working-copy --at-op=@ workspace list -T "$names"
+    echo 'Name at the saved operation'
+    jj --ignore-working-copy --at-op="$saved" workspace list -T "$names"
+)
+
+inspect_jj blue
+inspect_jj red
+mv blue spare && mv red blue && mv spare red
+inspect_jj blue
+inspect_jj red
+```
+
+With jj 0.43.0, the current query lists both names. The saved query lists
+one. After the swap, the directory now at `blue` has red's file IDs.
+The saved query returns `red`, but `status` reports `blue`. Stop for both
+workspaces.
+
+Repeat from scratch with just `mv blue spare` in place of the swap and
+inspect `spare` and `red`. Discovery fails in both. Omit `jj edit blue@`
+in fresh runs to compare distinct commits with the same parent. A swap
+then fails discovery in both directories, while a single move leaves
+the unchanged sibling usable.
+
+### Reusing a jj workspace name and path
+
+```sh
+jj git init --colocate project
+(cd project && jj workspace add --name blue ../blue)
+stat -f '%i %N' blue blue/.jj
+(cd project && jj workspace forget blue)
+mv blue retired
+(cd project && jj workspace add --name blue ../blue)
+stat -f '%i %N' blue blue/.jj
+```
+
+Forgetting blue leaves its directory on disk. The replacement reuses
+the name and path, but its root and `.jj` have new file IDs. An unmarked
+replacement with no conflicting claims gets a fresh identity.
+
+### Moving and replacing a linked Git worktree
+
+```sh
+git init -b main project
+git -C project -c user.name=Example -c user.email=dev@example.invalid \
+    commit --allow-empty -m base
+git -C project worktree add --detach ../blue HEAD
+
+inspect_git() (
+    cd "$1" || exit 1
+    git rev-parse --path-format=absolute --git-common-dir HEAD
+    stat -f '%i %N' . "$(git rev-parse --absolute-git-dir)"
+)
+
+inspect_git project
+inspect_git blue
+git -C project worktree move ../blue ../green
+inspect_git green
+git -C project worktree remove ../green
+git -C project worktree add --detach ../blue HEAD
+inspect_git blue
+```
+
+The primary and linked worktrees share a commit and common directory.
+The linked root and Git directory keep their file IDs through the move.
+After removal, Git can reuse `.git/worktrees/blue` for the replacement.
+Both file IDs change. The replacement starts fresh and cannot select
+the previous data.
+
 ## Open decisions
 
-- How should workspace identity survive moves and renames while distinguishing
-  a newly created workspace that reuses an old path?
 - How should the container supervise services and report a failure after
   startup completes?
 - How should a host browser reach two apps listening on the same internal
