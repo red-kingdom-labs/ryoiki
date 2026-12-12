@@ -101,6 +101,33 @@ check_workspace "$additional" jj feature
 snapshot >"$tmp/after"
 diff -u "$tmp/before" "$tmp/after"
 
+# User template aliases must not override the provider's workspace fields.
+cat >>"$JJ_CONFIG" <<'CONFIG'
+[template-aliases]
+name = '"custom alias"'
+root = '"/unrelated"'
+CONFIG
+check_workspace "$additional" jj feature
+
+# Multiple workspaces may even be editing the same working-copy commit.
+sibling="$tmp/repos/sibling"
+(cd "$colocated" && jj --quiet workspace add --name sibling "$sibling")
+(cd "$sibling" && jj --quiet edit default@)
+mkdir -p "$sibling/one/two"
+check_workspace "$sibling" jj sibling
+
+# An unrelated missing root must not invalidate this checkout.
+(cd "$sibling" && jj --quiet new)
+mv "$sibling" "$tmp/repos/moved"
+check_workspace "$colocated" jj default
+
+# Swapped directories leave valid paths pointing at the wrong workspaces.
+mv "$additional" "$sibling"
+mv "$tmp/repos/moved" "$additional"
+: >"$tmp/expected"
+echo "Error: jj workspace discovery failed. Expected one workspace for $additional, found 0." >"$tmp/diagnostic"
+check_status "$additional" 1
+
 # A failed jj provider must not silently select the colocated Git worktree.
 mkdir "$tmp/bin"
 printf '%s\n' '#!/bin/sh' 'echo "broken checkout" >&2' 'exit 3' >"$tmp/bin/jj"

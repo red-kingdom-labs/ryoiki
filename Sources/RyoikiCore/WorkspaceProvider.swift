@@ -42,8 +42,10 @@ struct JJProvider: WorkspaceProvider {
         let output = try run(command, options + ["root"], root)
         try checkRoot(output, expected: root)
 
-        // Match by physical root. Workspaces can share a revision.
-        let template = #""{\"root\":" ++ root.escape_json() ++ ",\"name\":" ++ json(name) ++ "}\n""#
+        // Ask jj for current candidates before reading potentially stale sibling roots.
+        // Explicit methods avoid user template aliases. A shared commit still needs a root match.
+        let entryTemplate = #""{\"root\":" ++ self.root().escape_json() ++ ",\"name\":" ++ json(self.name()) ++ "}\n""#
+        let template = "if(self.target().current_working_copy(), \(entryTemplate))"
         let list = try run(command, options + ["list", "-T", template], root)
         let decoder = JSONDecoder()
         var names: [String] = []
