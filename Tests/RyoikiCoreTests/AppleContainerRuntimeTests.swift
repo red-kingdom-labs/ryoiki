@@ -73,6 +73,16 @@ private let listArguments = ["list", "--all", "--format", "json"]
     }
 }
 
+@Test func `a malformed byte in stderr preserves readable diagnostics and exit status`() {
+    let runtime = AppleContainerRuntime { _, _ in
+        var diagnostic = Data("service unavailable\n".utf8)
+        diagnostic.append(0xFF)
+        return ProcessResult(termination: .exit(9), stderr: diagnostic)
+    }
+    let failure = ContainerRuntimeError.failed("list", .exit(9), "service unavailable\n\u{FFFD}")
+    #expect(throws: failure) { try runtime.inspect("blue") }
+}
+
 @Test func `a missing CLI is a launch error even for exec`() {
     let failure = CocoaError(.fileNoSuchFile)
     let runtime = AppleContainerRuntime { _, _ in throw failure }

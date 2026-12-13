@@ -87,9 +87,10 @@ VM or changing a real repository.
   needs no background daemon. The protocol allows a future Swift API client
   to replace the CLI without changing lifecycle logic.
 
-The adapter reads the [JSON list of all containers][inspection], including
-stopped ones. Only a successful, valid listing without the exact ID means
-the container is missing. An ambiguous ID, an indeterminate state or a failed
+The adapter reads the [JSON container list][inspection], including stopped
+containers. Apple’s CLI excludes machine and cluster plugin containers.
+Only a successful, valid listing without the exact ID means an ordinary
+container is missing. An ambiguous ID, an indeterminate state or a failed
 lookup raises an error. Inspection never creates or starts a container.
 
 Commands receive an argument array and separate standard streams. The adapter

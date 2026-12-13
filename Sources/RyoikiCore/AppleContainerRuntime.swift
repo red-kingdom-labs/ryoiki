@@ -144,7 +144,9 @@ private struct ContainerEntry: Decodable {
 
 extension ProcessResult {
     var diagnostic: String {
-        (String(bytes: stderr, encoding: .utf8) ?? "Invalid UTF-8 diagnostic.")
+        // Repair malformed bytes so the rest of a CLI failure remains readable.
+        // swiftlint:disable:next optional_data_string_conversion
+        String(decoding: stderr, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
