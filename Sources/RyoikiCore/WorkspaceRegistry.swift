@@ -60,6 +60,39 @@ package struct WorkspaceRegistry {
         }
     }
 
+    /// A checkout rooted at the home directory could otherwise expose the
+    /// registry to both the build context and the read-write guest mount.
+    func verifySource(_ root: URL) throws {
+        guard let state = directory.physicalDirectory,
+              try !Self.isAncestor(state, of: root), try !Self.isAncestor(root, of: state)
+        else {
+            throw WorkspaceIdentityError.refused("Source at \(root.path) overlaps the private registry.")
+        }
+    }
+
+    /// A directory on the Data volume can have two distinct realpath spellings.
+    /// Compare live directory identities all the way up each physical path.
+    private static func isAncestor(_ ancestor: URL, of descendant: URL) throws -> Bool {
+        func identity(_ url: URL) throws -> (dev_t, ino_t) {
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
+                throw WorkspaceIdentityError.refused("Cannot identify directory at \(url.path).")
+            }
+            return (info.st_dev, info.st_ino)
+        }
+        let target = try identity(ancestor)
+        var current = descendant
+        while true {
+            if try identity(current) == target {
+                return true
+            }
+            if current.path == "/" {
+                return false
+            }
+            current.deleteLastPathComponent()
+        }
+    }
+
     private func register(
         _ identity: WorkspaceIdentity, _ workspace: Workspace, _ marker: URL,
         _ store: WorkspaceStore, _ claims: [WorkspaceClaim],

@@ -11,7 +11,8 @@ same service ports without sharing a database.
 > configuration. The [configuration loader](../Sources/RyoikiCore/ConfigurationLoader.swift)
 > accepts a discovered workspace and validates its root `ryoiki.toml` without
 > running commands. The [registry](../Sources/RyoikiCore/WorkspaceRegistry.swift)
-> verifies workspace identity in RyoikiCore. The CLI does not use the
+> verifies workspace identity. RyoikiCore can also
+> [prepare a container](#container-preparation). The CLI does not use the
 > registry or start environments yet.
 
 ## One environment per workspace
@@ -79,9 +80,9 @@ VM or changing a real repository.
   name. Before selecting resources, the environment manager will verify
   [workspace identity](#workspace-identity).
 - **Local state** pairs workspaces with IDs in a per-user SQLite registry.
-  Resource records and setup tracking are planned. The manager will compare
-  those records with the runtime on each invocation so it can detect a
-  container stopped outside Ryoiki.
+  Resource records identify the image, source and persistent data. The
+  runtime supplies the current container state, so a stop outside Ryoiki
+  is visible on the next lookup. Setup tracking is planned.
 - The [**container runtime**](../Sources/RyoikiCore/ContainerRuntime.swift)
   exposes inspection, creation, start, command execution and stop. The
   [Apple adapter](../Sources/RyoikiCore/AppleContainerRuntime.swift) uses
@@ -194,10 +195,12 @@ that ID to match the current root before it selects an owner.
 `ryoiki status` does neither registration nor lookup.
 
 The registry keeps `registry.sqlite3` and its lock files in the user's
-private `~/Library/Application Support/Ryoiki` directory. Schema version 1
+private `~/Library/Application Support/Ryoiki` directory. The owners table
 reserves each UUID, root, private metadata directory and jj working-copy
 directory for one owner. Several owners can share a repository. The last
-verified path and name can change.
+verified path and name can change. Opening a version 1 registry upgrades it
+to version 2 in a transaction. This adds the resources table and preserves
+active and pending owners.
 
 Keep the registry and lock files in place while Ryoiki is running. Before
 restoring from a backup, stop all callers. Replacing a held lock file breaks
@@ -225,6 +228,54 @@ then runs with just the ID lock held. A slow startup in one working copy
 leaves other workspaces free to proceed. Recovery commands and lifecycle
 integration are still planned.
 
+## Container preparation
+
+[Container preparation](../Sources/RyoikiCore/ContainerPreparation.swift)
+runs under the workspace lock. Lookup reports the verified container ID
+and its observed state. Only a caller supplying the validated environment
+can request creation. An existing container stays running or stopped.
+
+On first use, resolve the configured Containerfile to a regular file inside
+the verified workspace. Build with the workspace root as context, even for
+`dev/Containerfile`. **Build only trusted projects.** Build instructions can
+access uncommitted files in the context. Keep secrets out of that context.
+The local image tag belongs to the workspace. Source edits and changes to
+the Containerfile do not trigger automatic rebuilds.
+
+Create a stopped container with the configured CPU and memory limits.
+Bind the working copy read/write at `/workspace` and use it as the working
+directory. Refuse a source tree that overlaps the private registry. Mount
+one named ext4 volume per workspace at `/data`. Stopping the container
+preserves that data. The image must provide `/bin/sh` and `sleep`. Ryoiki
+overrides the image entrypoint and command with an idle loop under
+`--init`, which handles signal forwarding and reaps child processes.
+Starting services and running hooks remain separate lifecycle steps.
+
+### Checking resources on retry
+
+1. Check that the runtime can express both mounts. Reserve a random
+   ownership label, the original source and resolved Containerfile paths
+   before building. Derive the container name, image tag and volume name from
+   the workspace UUID. A matching name alone cannot establish ownership.
+2. Inspect the image after building and record its digest. Explicitly
+   create and inspect the labeled volume. Check that its backing file
+   exists and record the path, file identity and volume creation time
+   before mounting it. Each write commits independently.
+   Runtime calls run outside the registration lock and database transactions.
+3. After creation and on reuse, compare the labels, image digest, process,
+   configured limits and both writable mounts with the expected resources.
+   Recheck the workspace after slow operations. A verified move can update
+   the owner path while the old mount still names a different directory.
+   Refuse that mount and preserve the data.
+4. After interruption, inspect again before continuing. Recheck the
+   resolved Containerfile path before adopting a pending image. If the
+   workspace or build path failed validation after a build, record that
+   failure and refuse the image on retry, even if the original checkout
+   has been restored. A valid inventory can establish
+   that a container is missing. A missing recorded image or data volume,
+   ambiguous ownership or a runtime error halts preparation. No automatic
+   deletion or repair runs.
+
 ## Startup and recovery
 
 Consider the [Phoenix configuration in the README][example]. The proposed
@@ -234,7 +285,7 @@ Consider the [Phoenix configuration in the README][example]. The proposed
    and startup so simultaneous calls cannot initialize the workspace twice.
    Verify ownership. If the selected environment is already healthy,
    return immediately.
-2. Build or fetch the image if needed. Start or resume the container with
+2. Prepare the image and mounts if needed. Start or resume the container with
    the workspace and its data mounted. Run `prepare` to fetch dependencies.
 3. Start infrastructure services and wait for their readiness checks.
    PostgreSQL must accept connections before database setup begins.

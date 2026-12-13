@@ -5,14 +5,22 @@ package enum ContainerState: Equatable {
     case missing, stopped, running
 }
 
-package struct ContainerSpec {
-    /// Bind an absolute host directory to an absolute path inside the container.
-    package struct Mount {
+package struct ContainerSpec: Equatable {
+    /// Only an explicitly named volume can use a relative source.
+    package struct Mount: Equatable {
+        let named: Bool
         package let source: String
         package let destination: String
 
         package init(source: String, destination: String) {
+            named = false
             self.source = source
+            self.destination = destination
+        }
+
+        init(volume: String, destination: String) {
+            named = true
+            source = volume
             self.destination = destination
         }
     }
@@ -21,6 +29,10 @@ package struct ContainerSpec {
     package let image: String
     package var arguments: [String] = []
     package var mounts: [Mount] = []
+    var token: String?
+    var entrypoint: String?
+    var workdir: String?
+    var useInit = false
     package var cpus: Int?
     package var memoryBytes: UInt64?
 

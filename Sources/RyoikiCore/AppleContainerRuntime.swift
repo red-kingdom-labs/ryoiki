@@ -44,7 +44,15 @@ package struct AppleContainerRuntime: ContainerRuntime {
         return state
     }
 
+    func validate(_ spec: ContainerSpec) throws {
+        _ = try createArguments(spec)
+    }
+
     package func create(_ spec: ContainerSpec) throws {
+        try capture("create", createArguments(spec), id: spec.id)
+    }
+
+    private func createArguments(_ spec: ContainerSpec) throws -> [String] {
         guard !spec.image.isEmpty, !spec.image.hasPrefix("-") else {
             throw ContainerRuntimeError.invalidRequest("Expected an image reference.")
         }
@@ -61,13 +69,33 @@ package struct AppleContainerRuntime: ContainerRuntime {
             }
             arguments += ["--memory", String(bytes)]
         }
+        if let token = spec.token {
+            arguments += ["--label", "\(Self.tokenLabel)=\(token)"]
+        }
+        if spec.useInit {
+            arguments += ["--init"]
+        }
+        if let entrypoint = spec.entrypoint {
+            arguments += ["--entrypoint", entrypoint]
+        }
+        if let workdir = spec.workdir {
+            arguments += ["--workdir", workdir]
+        }
         for mount in spec.mounts {
             arguments += try mountArguments(mount)
         }
-        try capture("create", arguments + [spec.image] + spec.arguments, id: spec.id)
+        return arguments + [spec.image] + spec.arguments
     }
 
     private func mountArguments(_ mount: ContainerSpec.Mount) throws -> [String] {
+        if mount.named {
+            guard Self.validID(mount.source), mount.destination.hasPrefix("/"),
+                  !mount.destination.contains(","), !mount.destination.contains("=")
+            else {
+                throw ContainerRuntimeError.invalidRequest("Invalid named volume or target.")
+            }
+            return ["--mount", "type=volume,source=\(mount.source),target=\(mount.destination)"]
+        }
         let paths = [mount.source, mount.destination]
         guard paths.allSatisfy({ $0.hasPrefix("/") }) else {
             throw ContainerRuntimeError.invalidRequest("Mount paths must be absolute.")
@@ -99,12 +127,12 @@ package struct AppleContainerRuntime: ContainerRuntime {
     }
 
     /// An option-like ID could otherwise change the operation, e.g. stop --all.
-    private static func validID(_ id: String) -> Bool {
+    static func validID(_ id: String) -> Bool {
         id.wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9_.-]*/) != nil
     }
 
     @discardableResult
-    private func capture(_ operation: String, _ arguments: [String], id: String) throws -> ProcessResult {
+    func capture(_ operation: String, _ arguments: [String], id: String) throws -> ProcessResult {
         let result = try invoke([operation] + arguments, id: id, streams: nil)
         guard result.termination == .exit(0) else {
             throw ContainerRuntimeError.failed(operation, result.termination, result.diagnostic)
