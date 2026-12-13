@@ -100,9 +100,8 @@ check_workspace "$colocated" jj default
 check_workspace "$additional" jj feature
 # Git discovery works when only the system tools are on PATH.
 (
-    export PATH=/usr/bin:/bin
-    check_workspace "$regular" git
-    check_workspace "$linked" git
+    PATH=/usr/bin:/bin check_workspace "$regular" git
+    PATH=/usr/bin:/bin check_workspace "$linked" git
 )
 snapshot >"$tmp/after"
 diff -u "$tmp/before" "$tmp/after"

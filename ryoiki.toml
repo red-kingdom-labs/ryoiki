@@ -1,0 +1,5 @@
+# Copyright 2026 Duncan Hill
+# SPDX-License-Identifier: Apache-2.0
+
+[environment]
+containerfile = "dev/Containerfile"
