@@ -4,6 +4,7 @@
 """Run the two-workspace networking experiment on a Mac."""
 
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -21,6 +22,9 @@ def scenario(directory, blue, green, helper, barrier):
         green.allowed("/together")
         first.result()
 
+    # An idle TCP client that never starts TLS must not stall another fetch.
+    with socket.create_connection(("127.0.0.1", helper.grants[blue.name].port), timeout=5):
+        blue.allowed()
     blue.expect("|200|000", {60}, trust=False)
     print("PASS simultaneous verified HTTPS and untrusted issuer rejection", flush=True)
 

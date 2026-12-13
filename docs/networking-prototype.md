@@ -42,7 +42,7 @@ and isolates workloads at the workspace level.
 
 | Probe | Required result |
 | --- | --- |
-| Concurrent fetches | Both origins wait for the other request before replying. Each guest reads its own payload. An untrusted issuer fails TLS verification. |
+| Concurrent fetches | Both origins wait for the other request before replying. Each guest reads its own payload. A stalled TLS handshake leaves the origin available. An untrusted issuer fails TLS verification. |
 | Grant boundaries | The helper returns 403 for a sibling destination, another name or a different port. Editing the mounted configuration cannot grant access. |
 | Socket substitution | Removing a socket breaks that path. Moving the sibling's live socket into its place gives 421 for the wrong client identity even when the requested host matches that listener. |
 | Simulated VPN loss | The test controller switches the helper offline. Requests get 503 even after helper restart. Restoring access permits new requests. |
@@ -51,8 +51,10 @@ and isolates workloads at the workspace level.
 
 For VPN loss, helper crash and revocation, the test waits until curl receives
 the first byte of a response with a known length. It requires an incomplete
-transfer or receive error. New requests may recover. The helper never
-replays an interrupted request.
+transfer or receive error. Before acknowledging revocation or a simulated
+outage, the helper waits for both directions of each affected relay to
+stop. Bytes already sent may still arrive. New requests may recover.
+The helper never replays an interrupted request.
 
 Expect seven `PASS` lines, ending with verified guest and image removal.
 The fixture checks container labels, image identity and exact mounts

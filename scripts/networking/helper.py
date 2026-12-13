@@ -44,14 +44,23 @@ class Listener:
                 limit=8192, **options,
             )
 
-    def disconnect(self):
-        for task in self.connections:
-            task.cancel()
+    async def change(self, operation):
+        if operation in ("shutdown", "revoke"):
+            self.revoked = True
+            self.server.close()
+        elif operation in ("offline", "online"):
+            self.online = operation == "online"
+            if self.online:
+                return
+        else:
+            raise ValueError(operation)
 
-    def revoke(self):
-        self.revoked = True
-        self.server.close()
-        self.disconnect()
+        # Cancellation is asynchronous. Wait for accept() to unwind both
+        # relay directions before the controller can observe the acknowledgement.
+        pending = tuple(self.connections)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
     async def accept(self, reader, writer):
         task = asyncio.current_task()
@@ -112,19 +121,10 @@ async def run(control, grants, directory, online):
     loop = asyncio.get_running_loop()
     while True:
         operation, name = await loop.run_in_executor(None, control.recv)
+        affected = [listeners[name]] if operation == "revoke" else listeners.values()
+        await asyncio.gather(*(listener.change(operation) for listener in affected))
         if operation == "shutdown":
-            for listener in listeners.values():
-                listener.revoke()
             return
-        if operation == "revoke":
-            listeners[name].revoke()
-        elif operation in ("offline", "online"):
-            for listener in listeners.values():
-                listener.online = operation == "online"
-                if not listener.online:
-                    listener.disconnect()
-        else:
-            raise ValueError(operation)
         control.send(operation)
 
 

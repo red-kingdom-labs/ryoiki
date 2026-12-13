@@ -50,11 +50,20 @@ def certificates(directory, names):
 @contextmanager
 def origin(directory, name, barrier):
     class Package(http.server.BaseHTTPRequestHandler):
+        timeout = 15
+
         def log_message(self, *args):
             pass
 
+        def handle(self):
+            try:
+                self.connection.do_handshake()
+            except OSError:
+                # The idle client and the untrusted-issuer probe both abort TLS.
+                return
+            super().handle()
+
         def do_GET(self):
-            self.connection.settimeout(15)
             if self.path == "/together":
                 # Neither response can complete unless both clients are inside GET.
                 barrier.wait(timeout=12)
@@ -77,7 +86,10 @@ def origin(directory, name, barrier):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(directory / (name + "-origin.crt"), directory / (name + "-origin.key"))
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Package) as server:
-        server.socket = context.wrap_socket(server.socket, server_side=True)
+        # Perform TLS in the worker with the handler timeout.
+        # A silent client must not block accept() or shutdown().
+        server.socket = context.wrap_socket(server.socket, server_side=True,
+                                            do_handshake_on_connect=False)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
