@@ -28,11 +28,16 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 tmp=$(realpath "$tmp")
-export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/.config"
+# Foundation can shorten /private/var to /var. SQLite refuses that symlink
+# when opening the private registry. Keep the fake home beside the debug CLI.
+home=$(mktemp -d "$(dirname "$cli")/cli-home.XXXXXXXX")
+trap 'rm -rf "$tmp" "$home"' EXIT
+export HOME="$home" XDG_CONFIG_HOME="$home/.config"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export JJ_CONFIG="$tmp/jj.toml" JJ_USER=Tester JJ_EMAIL=test@example.invalid
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
-mkdir -p "$HOME" "$tmp/repos"
+export CFFIXED_USER_HOME="$HOME"
+mkdir -p "$HOME/Library/Application Support" "$tmp/repos"
 : >"$JJ_CONFIG"
 
 check_status() {
@@ -102,6 +107,61 @@ check_workspace "$additional" jj feature
 snapshot >"$tmp/after"
 diff -u "$tmp/before" "$tmp/after"
 
+# No live container service is needed. Detect unexpected calls as well as
+# failures which could otherwise be mistaken for a missing container.
+mkdir "$tmp/runtime"
+cat >"$tmp/runtime/container" <<'STUB'
+#!/bin/sh
+echo "$1" >>"$HOME/calls"
+echo "runtime offline" >&2
+exit 7
+STUB
+chmod +x "$tmp/runtime/container"
+export PATH="$tmp/runtime:$PATH"
+
+check_error() {
+    result=0
+    (cd "$1" && "$cli" "$2" ${3:+"$3"}) >"$tmp/out" 2>"$tmp/err" || result=$?
+    if [ "$result" -ne "$4" ] || [ -s "$tmp/out" ] || ! grep -Fq "$5" "$tmp/err"; then
+        echo "Unexpected $2 output or exit $result in $1" >&2
+        cat "$tmp/out" "$tmp/err" >&2
+        exit 1
+    fi
+}
+
+for command in up stop; do
+    "$cli" "$command" --help | grep -q "^USAGE: ryoiki $command$"
+    check_error "$tmp/repos" "$command" extra 64 "Unexpected argument"
+    check_error "$tmp/repos" "$command" --force 64 "Unknown option"
+    check_error "$tmp/repos" "$command" "" 1 "No jj workspace or Git worktree"
+done
+for root in "$colocated" "$additional" "$regular" "$linked"; do
+    sub="$root/one/two"
+    printf '[environment]\ncontainerfile = "Containerfile"\n' >"$sub/ryoiki.toml"
+    for command in up stop; do
+        check_error "$sub" "$command" "" 1 "Missing required configuration file $root/ryoiki.toml"
+    done
+    echo '[broken' >"$root/ryoiki.toml"
+    for command in up stop; do
+        check_error "$sub" "$command" "" 1 "Malformed TOML in $root/ryoiki.toml"
+    done
+    cp "$sub/ryoiki.toml" "$root/ryoiki.toml"
+    (cd "$sub" && "$cli" stop) >"$tmp/out" 2>"$tmp/err"
+    test ! -s "$tmp/err"
+    echo "No container for $root" >"$tmp/expected"
+    diff -u "$tmp/expected" "$tmp/out"
+done
+test ! -e "$HOME/Library/Application Support/Ryoiki"
+test ! -e "$HOME/calls"
+: >"$tmp/expected-calls"
+for root in "$colocated" "$additional" "$regular" "$linked"; do
+    check_error "$root/one/two" up "" 1 "runtime offline"
+    test -f "$HOME/Library/Application Support/Ryoiki/registry.sqlite3"
+    check_error "$root" stop "" 1 "runtime offline"
+    printf 'list\nlist\n' >>"$tmp/expected-calls"
+    diff -u "$tmp/expected-calls" "$HOME/calls"
+done
+
 # Even a malformed project configuration must not affect workspace discovery.
 echo '[broken' >"$additional/ryoiki.toml"
 echo '[broken' >"$regular/ryoiki.toml"
@@ -142,3 +202,6 @@ chmod +x "$tmp/bin/jj"
 : >"$tmp/expected"
 echo 'Error: jj workspace discovery failed. broken checkout' >"$tmp/diagnostic"
 PATH="$tmp/bin:$PATH" check_status "$colocated/one/two" 1
+
+# Later status calls must also stay independent of the runtime.
+diff -u "$tmp/expected-calls" "$HOME/calls"

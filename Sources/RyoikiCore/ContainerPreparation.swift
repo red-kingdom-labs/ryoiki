@@ -6,12 +6,14 @@ import Foundation
 
 extension WorkspaceRegistry {
     /// Keep the verified owner's lock through the caller's lifecycle decision.
+    /// The nonescaping inspection closure rechecks the same resources without
+    /// taking the workspace lock again or creating a missing container.
     /// Only startup supplies an environment. Lookup never reserves or repairs resources.
     func withContainer<Result>(
         for workspace: Workspace,
         preparing environment: ProjectConfiguration.Environment? = nil,
         using runtime: any PreparationRuntime,
-        _ body: (String, ContainerState) throws -> Result,
+        _ body: (String, ContainerState, () throws -> ContainerState) throws -> Result,
     ) throws -> Result {
         try withWorkspace(workspace, access: environment == nil ? .existing : .registerIfNeeded) { owner in
             try verifySource(workspace.root)
@@ -32,7 +34,9 @@ extension WorkspaceRegistry {
                 workspace: workspace, registry: self, runtime: runtime, record: record,
             )
             let state = try preparation.resolve(environment, reserved: saved != nil)
-            return try body(record.id, state)
+            return try body(record.id, state) {
+                try preparation.currentState(environment, reserved: saved != nil || environment != nil)
+            }
         }
     }
 }
@@ -69,6 +73,12 @@ private struct ContainerPreparation {
             try record.verify(container, environment: environment)
         }
         return Inventory(image: image?.value, volume: volume?.value, container: container)
+    }
+
+    func currentState(_ environment: ProjectConfiguration.Environment?, reserved: Bool) throws -> ContainerState {
+        let inventory = try inspect(environment)
+        try revalidate(environment, reserved: reserved)
+        return inventory.container?.state ?? .missing
     }
 
     mutating func resolve(_ environment: ProjectConfiguration.Environment?, reserved: Bool) throws -> ContainerState {

@@ -6,9 +6,9 @@ The goal is to let coding agents work in parallel on the same repository
 without competing for ports or interfering with each other’s services and data.
 
 > [!NOTE]
-> Ryoiki is in early development. You can identify the current workspace
-> with `ryoiki status`. `RyoikiCore` can load and validate `ryoiki.toml`.
-> The CLI does not run environments or project commands yet.
+> Ryoiki is in early development. Use `ryoiki status` to identify the working
+> copy and `ryoiki up` and `ryoiki stop` to manage its container. Project
+> commands, hooks, service startup and readiness checks are still planned.
 
 ## Identify the current workspace
 
@@ -45,7 +45,7 @@ Separate working copies keep their source files apart. But if both agents start
 the app on port `4000`, the second server fails to start. If they share a test
 database, a reset by one agent can break the other’s tests.
 
-Ryoiki will pair each working copy with its own environment so both agents can
+Ryoiki pairs each working copy with its own environment so both agents can
 use the project’s default configuration.
 
 | Inside each environment | Migration agent  | Login agent      |
@@ -54,36 +54,61 @@ use the project’s default configuration.
 | App server              | `localhost:4000` | `localhost:4000` |
 | PostgreSQL              | `localhost:5432` | `localhost:5432` |
 
-Each environment has its own `localhost` and its own database. The migration
-agent can reset its database mid-test without affecting the login agent.
+Each container has its own `localhost` and persistent storage. Once the
+agents run their own databases there, resetting one leaves the other intact.
 
 ## Running locally
 
-Ryoiki will use [Apple’s `container`][container] to run one Linux container
+Ryoiki uses [Apple’s `container`][container] to run one Linux container
 per workspace, each in a lightweight virtual machine on your Mac. The target
 platform is [macOS 26 or later on Apple silicon][requirements].
 
 Your editor, coding agent, and version control tools stay on macOS. Ryoiki
 mounts the working directory into the container so both sides see the same
-source files. Builds, tests, and services run inside the container. The agent
-retains its usual permissions on the Mac.
+source files. The agent retains its usual permissions on the Mac.
 
 See the [architecture overview](docs/architecture.md) for the design decisions
 behind workspace isolation, service startup, and recovery.
 
-## Proposed workflow
+## Start and stop a workspace container
 
-The planned environment commands will use the working copy shown by
-`ryoiki status`. Start in an existing workspace or create one with `jj`.
+Install [Apple’s `container`][container] on your `PATH` and start its service
+with `container system start`. Use a trusted checkout with a valid
+[`ryoiki.toml`](#project-configuration) at the root. For a minimal project
+using `containerfile = "Containerfile"`, a file containing `FROM alpine:3.23`
+provides the required `/bin/sh` and `sleep`.
 
-```sh
-jj workspace add ../fix-login
-cd ../fix-login
+Run either command from the root or a subdirectory.
 
-ryoiki up
-ryoiki run test
-ryoiki exec -- mix test --failed
+```console
+$ ryoiki up
+Container running for /work/fix-login
+$ ryoiki up
+Container already running for /work/fix-login
+$ ryoiki stop
+Container stopped for /work/fix-login
+$ ryoiki stop
+Container already stopped for /work/fix-login
 ```
+
+- **First start** registers the working copy and builds its image. The build
+  context is the workspace root, including uncommitted files. Keep secrets
+  out of the context. Ryoiki mounts the working copy read/write at
+  `/workspace` and a separate persistent volume at `/data`.
+- **`up`** starts or resumes the container, including after an external stop.
+  It verifies the running container. Ryoiki overrides the image entrypoint
+  with an idle process. It does not run hooks, start services or check app
+  readiness. Editing the Containerfile does not trigger a rebuild.
+- **`stop`** keeps the container, image and data. A fresh workspace or a
+  confirmed absent container also succeeds. Apple’s `container stop` can
+  force termination after its grace period. Fix a missing or invalid
+  `ryoiki.toml` before stopping. Valid changes to CPU or memory limits can
+  prevent reuse with `up` and still allow `stop`.
+
+Both commands print one outcome to stdout and exit 0 on success. Usage
+errors exit 64. Operational failures exit 1 with a diagnostic on stderr.
+If ownership, mounts or stored data cannot be verified, Ryoiki stops the
+operation and preserves the resources. See [startup and recovery](docs/architecture.md#startup-and-recovery).
 
 <a id="proposed-project-configuration"></a>
 
@@ -269,6 +294,21 @@ If builder startup reports that Rosetta is unavailable, Apple's
 [builder configuration](https://github.com/apple/container/blob/1.7.1/docs/container-system-config.md)
 supports native builds with `rosetta = false` under `[build]`. The service
 reads its configuration at startup.
+
+### Smoke test the lifecycle commands
+
+With the same builder and service, run the built CLI in two disposable Git
+worktrees at one commit. The test uses a private registry beside the binary.
+
+```sh
+mise run build
+RYOIKI_LIFECYCLE_CLI="$(swift build --show-bin-path)/ryoiki" swift test --filter 'apple container lifecycle smoke'
+```
+
+The test checks independent source edits, data and simultaneous listeners
+on guest port `8080`. It repeats `up` and `stop`, resumes after an external
+stop and checks that the sibling listener stays available. It uses the
+runtime adapter to probe each guest and checks ownership before cleanup.
 
 ## Behind the name
 

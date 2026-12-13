@@ -3,130 +3,11 @@
 
 import Foundation
 @testable import RyoikiCore
-import Synchronization
 import Testing
-
-private final class FakeRuntime: PreparationRuntime, Sendable {
-    struct Storage: Sendable {
-        var mutations: [String] = []
-        var fault: String?
-        var context: String?
-        var file: String?
-        var image: Labeled<String>?
-        var volume: Labeled<VolumeIdentity>?
-        var spec: ContainerSpec?
-        var status = ContainerState.stopped
-        var digest = "original"
-        var backingPath = "/volumes/data.img"
-
-        func check(_ operation: String) throws {
-            if fault == operation {
-                throw ContainerRuntimeError.unavailable(operation)
-            }
-        }
-    }
-
-    let storage = Mutex(Storage())
-    var snapshot: Storage {
-        storage.withLock { $0 }
-    }
-
-    func validate(_: ContainerSpec) {}
-
-    func image(_: String) throws -> Labeled<String>? {
-        let state = snapshot
-        try state.check("image")
-        return state.image
-    }
-
-    func volume(_: String) throws -> Labeled<VolumeIdentity>? {
-        let state = snapshot
-        try state.check("volume")
-        return state.volume
-    }
-
-    func container(_: String) throws -> ObservedContainer? {
-        let state = snapshot
-        try state.check("container")
-        guard let spec = state.spec else { return nil }
-        return ObservedContainer(state: state.status, spec: spec, digest: state.digest, backingPath: state.backingPath)
-    }
-
-    func build(context: String, file: String, tag _: String, token: String) throws {
-        try storage.withLock { state in
-            try state.check("before build")
-            state.mutations.append("build")
-            state.context = context
-            state.file = file
-            state.image = Labeled(token: token, value: state.digest)
-            if state.fault == "lost marker" {
-                try FileManager.default.removeItem(atPath: context + "/.git/ryoiki-id")
-            }
-            if state.fault == "changed configuration" {
-                try Data().write(to: URL(filePath: context + "/ryoiki.toml"))
-            }
-            try state.check("after build")
-        }
-    }
-
-    func createVolume(_: String, token: String) throws {
-        try storage.withLock { state in
-            try state.check("before volume")
-            state.mutations.append("volume")
-            let identity = VolumeIdentity(source: state.backingPath, created: "today", fileID: "file")
-            state.volume = Labeled(token: token, value: identity)
-            try state.check("after volume")
-        }
-    }
-
-    func create(_ spec: ContainerSpec) throws {
-        try storage.withLock { state in
-            try state.check("before create")
-            state.mutations.append("create")
-            state.spec = spec
-            if state.fault == "wrong mount" {
-                state.backingPath = "/different.img"
-            }
-            try state.check("after create")
-        }
-    }
-}
-
-private struct Fixture {
-    let workspace: Workspace
-    let registry: WorkspaceRegistry
-    let runtime = FakeRuntime()
-    let environment: ProjectConfiguration.Environment
-
-    init(_ directory: URL) throws {
-        let root = try gitFixture(directory)
-        let config = """
-        [environment]
-        containerfile = "dev/Containerfile"
-        cpus = 2
-        memory = "1GiB"
-        """
-        try Data(config.utf8).write(to: root.appending(path: "ryoiki.toml"))
-        try FileManager.default.createDirectory(at: root.appending(path: "dev"), withIntermediateDirectories: false)
-        try Data("FROM test".utf8).write(to: root.appending(path: "dev/Containerfile"))
-        workspace = try Workspace.discover(from: root)
-        registry = WorkspaceRegistry(directory: directory.appending(path: "state"))
-        environment = try ProjectConfiguration.load(for: workspace).environment
-    }
-
-    @discardableResult
-    func prepare() throws -> ContainerState {
-        try registry.withContainer(for: workspace, preparing: environment, using: runtime) { _, state in state }
-    }
-
-    func lookup() throws -> ContainerState {
-        try registry.withContainer(for: workspace, using: runtime) { _, state in state }
-    }
-}
 
 @Test func `preparation serializes racing callers and preserves running containers`() throws {
     try withDirectory { directory in
-        let fixture = try Fixture(directory)
+        let fixture = try PreparationFixture(directory)
         let runtime = fixture.runtime
         let root = fixture.workspace.root
         DispatchQueue.concurrentPerform(iterations: 4) { _ in
@@ -135,7 +16,7 @@ private struct Fixture {
                 let workspace = try Workspace.discover(from: root)
                 let environment = try ProjectConfiguration.load(for: workspace).environment
                 let state = try registry
-                    .withContainer(for: workspace, preparing: environment, using: runtime) { _, state in
+                    .withContainer(for: workspace, preparing: environment, using: runtime) { _, state, _ in
                         state
                     }
                 #expect(state == .stopped)
@@ -168,7 +49,7 @@ private struct Fixture {
 @Test(arguments: ["before build", "after build", "before volume", "after volume", "before create", "after create"])
 func `interrupted preparation retries without duplicates`(_ point: String) throws {
     try withDirectory { directory in
-        let fixture = try Fixture(directory)
+        let fixture = try PreparationFixture(directory)
         fixture.runtime.storage.withLock { $0.fault = point }
         #expect(throws: ContainerRuntimeError.self) { try fixture.prepare() }
         fixture.runtime.storage.withLock { $0.fault = nil }
@@ -184,7 +65,7 @@ func `interrupted preparation retries without duplicates`(_ point: String) throw
 @Test(arguments: ["container", "image", "volume", "foreign image", "foreign volume"])
 func `unavailable inventory or occupied names prevent first use`(_ failure: String) throws {
     try withDirectory { directory in
-        let fixture = try Fixture(directory)
+        let fixture = try PreparationFixture(directory)
         fixture.runtime.storage.withLock { state in
             state.fault = failure
             if failure == "foreign image" {
@@ -205,7 +86,7 @@ func `unavailable inventory or occupied names prevent first use`(_ failure: Stri
 @Test(arguments: ["lost marker", "changed configuration", "wrong mount"])
 func `revalidate after building and creating`(_ failure: String) throws {
     try withDirectory { directory in
-        let fixture = try Fixture(directory)
+        let fixture = try PreparationFixture(directory)
         fixture.runtime.storage.withLock { $0.fault = failure }
         #expect(throws: (any Error).self) { try fixture.prepare() }
         let expected = failure == "wrong mount" ? ["build", "volume", "create"] : ["build"]
@@ -219,7 +100,7 @@ func `revalidate after building and creating`(_ failure: String) throws {
 ])
 func `never replace or return a conflicting resource`(_ change: String) throws {
     try withDirectory { directory in
-        let fixture = try Fixture(directory)
+        let fixture = try PreparationFixture(directory)
         try fixture.prepare()
         fixture.runtime.storage.withLock { state in
             switch change {
@@ -249,7 +130,7 @@ func `never replace or return a conflicting resource`(_ change: String) throws {
 
 @Test func `verified moves do not rewrite the original mount`() throws {
     try withDirectory { directory in
-        let fixture = try Fixture(directory)
+        let fixture = try PreparationFixture(directory)
         try fixture.prepare()
         let destination = directory.appending(path: "moved")
         try FileManager.default.moveItem(at: fixture.workspace.root, to: destination)
@@ -257,7 +138,7 @@ func `never replace or return a conflicting resource`(_ change: String) throws {
         let registry = fixture.registry
         _ = try registry.withWorkspace(moved) { $0 }
         #expect(throws: WorkspaceIdentityError.self) {
-            try registry.withContainer(for: moved, preparing: fixture.environment, using: fixture.runtime) { _, _ in
+            try registry.withContainer(for: moved, preparing: fixture.environment, using: fixture.runtime) { _, _, _ in
                 Issue.record("Returned an old mount")
             }
         }
@@ -268,7 +149,7 @@ func `never replace or return a conflicting resource`(_ change: String) throws {
 @Test(arguments: ["outside", "inside", "missing", "directory"])
 func `only regular Containerfiles resolving inside the workspace are built`(_ kind: String) throws {
     try withDirectory { directory in
-        let fixture = try Fixture(directory)
+        let fixture = try PreparationFixture(directory)
         let files = FileManager.default
         let root = fixture.workspace.root
         let path = root.appending(path: "dev/Containerfile")
@@ -297,12 +178,12 @@ func `only regular Containerfiles resolving inside the workspace are built`(_ ki
 
 @Test func `no build or bind mount can expose the registry`() throws {
     try withDirectory { directory in
-        let fixture = try Fixture(directory)
+        let fixture = try PreparationFixture(directory)
         let registry = WorkspaceRegistry(directory: fixture.workspace.root.appending(path: "private"))
         #expect(throws: WorkspaceIdentityError.self) {
             try registry.withContainer(
                 for: fixture.workspace, preparing: fixture.environment, using: fixture.runtime,
-            ) { _, _ in Issue.record("Exposed registry") }
+            ) { _, _, _ in Issue.record("Exposed registry") }
         }
         #expect(fixture.runtime.snapshot.mutations.isEmpty)
     }
@@ -310,7 +191,7 @@ func `only regular Containerfiles resolving inside the workspace are built`(_ ki
 
 @Test func `only a verified missing container can be recreated with existing data`() throws {
     try withDirectory { directory in
-        let fixture = try Fixture(directory)
+        let fixture = try PreparationFixture(directory)
         try fixture.prepare()
         let original = fixture.runtime.snapshot
         fixture.runtime.storage.withLock { $0.spec = nil }
@@ -325,7 +206,7 @@ func `only regular Containerfiles resolving inside the workspace are built`(_ ki
 
 @Test func `failed inspection never recreates a missing container`() throws {
     try withDirectory { directory in
-        let fixture = try Fixture(directory)
+        let fixture = try PreparationFixture(directory)
         try fixture.prepare()
         fixture.runtime.storage.withLock {
             $0.spec = nil
@@ -339,7 +220,7 @@ func `only regular Containerfiles resolving inside the workspace are built`(_ ki
 
 @Test func `a rejected build stays rejected after the workspace is restored`() throws {
     try withDirectory { directory in
-        let fixture = try Fixture(directory)
+        let fixture = try PreparationFixture(directory)
         let config = fixture.workspace.root.appending(path: "ryoiki.toml")
         let original = try Data(contentsOf: config)
         fixture.runtime.storage.withLock { $0.fault = "changed configuration" }
@@ -354,7 +235,7 @@ func `only regular Containerfiles resolving inside the workspace are built`(_ ki
 @Test(arguments: [true, false])
 func `pending images cannot bypass Containerfile checks on retry`(_ escapes: Bool) throws {
     try withDirectory { directory in
-        let fixture = try Fixture(directory)
+        let fixture = try PreparationFixture(directory)
         fixture.runtime.storage.withLock { $0.fault = "after build" }
         #expect(throws: ContainerRuntimeError.self) { try fixture.prepare() }
         let file = fixture.workspace.root.appending(path: "dev/Containerfile")
@@ -369,7 +250,7 @@ func `pending images cannot bypass Containerfile checks on retry`(_ escapes: Boo
 
 @Test func `a replaced volume file prevents creation even when the name and labels match`() throws {
     try withDirectory { directory in
-        let fixture = try Fixture(directory)
+        let fixture = try PreparationFixture(directory)
         try fixture.prepare()
         fixture.runtime.storage.withLock { state in
             let changed = VolumeIdentity(source: state.backingPath, created: "today", fileID: "other")

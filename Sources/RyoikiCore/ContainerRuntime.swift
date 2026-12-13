@@ -59,6 +59,7 @@ package enum ContainerRuntimeError: Error, Equatable, CustomStringConvertible {
     case unavailable(String)
     case failed(String, ProcessTermination, String)
     case invalidInspection(String, String)
+    case unexpectedState(String, expected: ContainerState, observed: ContainerState)
 
     package var description: String {
         switch self {
@@ -72,6 +73,8 @@ package enum ContainerRuntimeError: Error, Equatable, CustomStringConvertible {
             case let .signal(number): "terminated by signal \(number)"
             }
             return "container \(operation) \(reason)." + (diagnostic.isEmpty ? "" : " \(diagnostic)")
+        case let .unexpectedState(id, expected, observed):
+            return "Expected container \(id) to be \(expected), found \(observed)."
         case let .invalidInspection(message, diagnostic):
             return "Cannot inspect containers. \(message)" + (diagnostic.isEmpty ? "" : " \(diagnostic)")
         }
