@@ -389,6 +389,15 @@ It runs overlapping commands, stops one workspace during a command, resumes
 after normal and external stops, and checks that the sibling listener stays
 available. It verifies ownership before cleanup.
 
+### Try the workspace networking prototype
+
+Run `mise run test:network` to exercise two disposable, network-disabled
+Apple containers and one temporary Mac helper. This opt-in experiment uses
+local HTTPS origins and separate Unix sockets. It does not enable networking
+features in the CLI or require a VPN account. See the
+[networking experiment](docs/networking-prototype.md) for prerequisites,
+expected results and limits.
+
 ## Behind the name
 
 Ryoiki is a nod to Jujutsu (`jj`) by way of *Jujutsu Kaisen*. The Japanese
