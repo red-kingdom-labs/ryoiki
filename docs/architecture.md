@@ -10,7 +10,9 @@ same service ports without sharing a database.
 > workspace for `ryoiki status`. The command is read-only and skips
 > configuration. The [configuration loader](../Sources/RyoikiCore/ConfigurationLoader.swift)
 > accepts a discovered workspace and validates its root `ryoiki.toml` without
-> running commands. Identity checks and environment commands are planned.
+> running commands. The [registry](../Sources/RyoikiCore/WorkspaceRegistry.swift)
+> verifies workspace identity in RyoikiCore. The CLI does not use the
+> registry or start environments yet.
 
 ## One environment per workspace
 
@@ -76,10 +78,10 @@ VM or changing a real repository.
 - The **workspace provider** resolves the root and, for jj, the workspace
   name. Before selecting resources, the environment manager will verify
   [workspace identity](#workspace-identity).
-- **Local state** tracks which resources belong to each workspace and whether
-  setup succeeded for its current data. SQLite is the proposed store. The
-  manager checks those records against the runtime on each invocation so it
-  can detect a container stopped outside Ryoiki.
+- **Local state** pairs workspaces with IDs in a per-user SQLite registry.
+  Resource records and setup tracking are planned. The manager will compare
+  those records with the runtime on each invocation so it can detect a
+  container stopped outside Ryoiki.
 - The [**container runtime**](../Sources/RyoikiCore/ContainerRuntime.swift)
   exposes inspection, creation, start, command execution and stop. The
   [Apple adapter](../Sources/RyoikiCore/AppleContainerRuntime.swift) uses
@@ -110,7 +112,7 @@ selects any data. The [examples](#reproducing-the-identity-checks) show
 why each check matters.
 
 1. **A marker in the working copy's metadata.** On first registration,
-   Ryoiki will write a versioned marker containing a random UUID. For jj
+   Ryoiki writes a versioned `ryoiki-id` file containing a random UUID. For jj
    it goes under the local `.jj`. For Git it goes in the directory returned
    by `git rev-parse --absolute-git-dir`. A linked worktree has its own Git
    directory. Using the common directory for every marker would give
@@ -144,7 +146,8 @@ root and name agree with discovery, save the full jj operation ID in the
 host record. If a later lookup finds several candidates, use the existing
 pairing to query jj from this directory at that saved operation. Require
 exactly one name matching both the host record and current discovery.
-If the current operation changes during verification, stop.
+Stop if the current operation or the local `checkout` contents change during
+verification. Compare those bytes only within one verification.
 
 This checks which name jj associates with the local working copy. The UUID
 and directory IDs still have to match. On first use with a shared target,
@@ -181,8 +184,46 @@ belongs to each owner before changing anything.
   data or reclaim a specific inactive environment after independently
   verifying its owner. Never transfer data from a competing live owner.
 
-The marker format, storage engine, atomic registration and locking,
-recovery commands and lifecycle integration remain implementation work.
+### Registration and locking
+
+[WorkspaceRegistry](../Sources/RyoikiCore/WorkspaceRegistry.swift) defaults
+to looking up an existing owner. Only startup should request registration.
+The caller must discover the workspace and validate its configuration first.
+Discovery records the physical root ID when available. The registry requires
+that ID to match the current root before it selects an owner.
+`ryoiki status` does neither registration nor lookup.
+
+The registry keeps `registry.sqlite3` and its lock files in the user's
+private `~/Library/Application Support/Ryoiki` directory. Schema version 1
+reserves each UUID, root, private metadata directory and jj working-copy
+directory for one owner. Several owners can share a repository. The last
+verified path and name can change.
+
+Keep the registry and lock files in place while Ryoiki is running. Before
+restoring from a backup, stop all callers. Replacing a held lock file breaks
+coordination because the lock stays with the original file.
+
+The first process installs the registration lock while holding it, so
+others wait for database initialization. Registration then proceeds under
+that lock.
+
+1. Verify the checkout and commit a pending claim to SQLite.
+2. Install the marker atomically through a verified metadata directory
+   handle without overwriting an existing file.
+   The file contains `ryoiki-v1`, a space, the uppercase UUID and a newline.
+3. Create the per-owner lock file and verify the pairing again before
+   activating the claim. Never recreate a missing lock for an active owner.
+
+If the process exits between steps, the pending claim blocks attachment
+even if the marker exists. Preserve the registry and metadata for inspection.
+Ryoiki cannot repair interrupted registrations automatically.
+
+After selecting an ID, release the registration lock before waiting for
+that ID's exclusive lock. Under the ID lock, briefly reacquire the registry
+lock to verify the owner again and refresh the saved evidence. The caller
+then runs with just the ID lock held. A slow startup in one working copy
+leaves other workspaces free to proceed. Recovery commands and lifecycle
+integration are still planned.
 
 ## Startup and recovery
 
