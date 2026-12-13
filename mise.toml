@@ -19,6 +19,16 @@ run = "swift build -c release"
 description = "Run the CLI with forwarded arguments"
 run = "swift run ryoiki"
 
+[tasks.dogfood]
+description = "Run ShellCheck in this workspace's container and leave it running"
+depends = ["build"]
+run = '''
+set -eu
+cli="$(swift build --show-bin-path)/ryoiki"
+"$cli" up
+exec "$cli" exec -- sh scripts/check-guest
+'''
+
 [tasks.test]
 description = "Run the Swift Testing suite"
 run = "swift test"
