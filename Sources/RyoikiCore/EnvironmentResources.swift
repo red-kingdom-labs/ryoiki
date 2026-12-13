@@ -6,6 +6,7 @@ import Foundation
 struct VolumeIdentity: Equatable {
     let source: String
     let created: String
+    let fileID: String
 }
 
 struct Labeled<Value: Sendable>: Sendable {

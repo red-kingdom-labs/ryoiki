@@ -258,8 +258,9 @@ Starting services and running hooks remain separate lifecycle steps.
    before building. Derive the container name, image tag and volume name from
    the workspace UUID. A matching name alone cannot establish ownership.
 2. Inspect the image after building and record its digest. Explicitly
-   create and inspect the labeled volume, then record its backing path
-   and creation time before mounting it. Each write commits independently.
+   create and inspect the labeled volume. Check that its backing file
+   exists and record the path, file identity and volume creation time
+   before mounting it. Each write commits independently.
    Runtime calls run outside the registration lock and database transactions.
 3. After creation and on reuse, compare the labels, image digest, process,
    configured limits and both writable mounts with the expected resources.

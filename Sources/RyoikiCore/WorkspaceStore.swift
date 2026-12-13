@@ -71,8 +71,10 @@ final class WorkspaceStore {
             digest TEXT,
             volume_path TEXT UNIQUE,
             volume_created TEXT,
+            volume_file_id TEXT UNIQUE,
             CHECK (rejected = 0 OR digest IS NULL),
             CHECK ((volume_path IS NULL) = (volume_created IS NULL)),
+            CHECK ((volume_path IS NULL) = (volume_file_id IS NULL)),
             CHECK (volume_path IS NULL OR digest IS NOT NULL)
         ) STRICT;
         PRAGMA user_version = 2;
@@ -87,7 +89,7 @@ final class WorkspaceStore {
 
     func resources(for owner: UUID) throws -> EnvironmentResources? {
         let sql = """
-        SELECT token, source, digest, volume_path, volume_created, build_file, rejected
+        SELECT token, source, digest, volume_path, volume_created, build_file, rejected, volume_file_id
         FROM resources WHERE owner = ?
         """
         return try statement(sql) { query in
@@ -104,7 +106,7 @@ final class WorkspaceStore {
                 record.rejected = sqlite3_column_int(query, 6) != 0
                 record.digest = try row.optional(2)
                 if let path = try row.optional(3) {
-                    record.volume = try VolumeIdentity(source: path, created: row.text(4))
+                    record.volume = try VolumeIdentity(source: path, created: row.text(4), fileID: row.text(7))
                 }
                 return record
             default: throw failure()
@@ -135,10 +137,11 @@ final class WorkspaceStore {
 
     func recordVolume(_ volume: VolumeIdentity, for resources: EnvironmentResources) throws {
         try write("""
-        UPDATE resources SET volume_path = ?, volume_created = ?
+        UPDATE resources SET volume_path = ?, volume_created = ?, volume_file_id = ?
         WHERE owner = ? AND token = ? AND volume_path IS NULL AND digest = ?
         """, [
-            volume.source, volume.created, resources.owner.uuidString, resources.token.uuidString, resources.digest,
+            volume.source, volume.created, volume.fileID,
+            resources.owner.uuidString, resources.token.uuidString, resources.digest,
         ])
     }
 

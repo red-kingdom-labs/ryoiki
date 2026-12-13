@@ -26,28 +26,35 @@ private let details = """
 """
 
 @Test func `adapter reads nested ownership fields and both mount types`() throws {
-    let runtime = AppleContainerRuntime { arguments, _ in
-        let output: String
-        switch arguments {
-        case ["image", "list", "--format", "json"]: output = image
-        case ["volume", "list", "--format", "json"]: output = volume
-        case ["list", "--all", "--format", "json"], ["inspect", "local"]: output = details
-        default: throw ContainerRuntimeError.invalidRequest("Unexpected arguments \(arguments)")
+    try withDirectory { directory in
+        let file = directory.appending(path: "data.img")
+        try Data([1]).write(to: file)
+        let runtime = AppleContainerRuntime { arguments, _ in
+            let output: String
+            switch arguments {
+            case ["image", "list", "--format", "json"]: output = image
+            case ["volume", "list", "--format", "json"]: output = volume
+            case ["list", "--all", "--format", "json"], ["inspect", "local"]: output = details
+            default: throw ContainerRuntimeError.invalidRequest("Unexpected arguments \(arguments)")
+            }
+            return ProcessResult(
+                termination: .exit(0),
+                stdout: Data("[\(output)]".replacing("/host/data.img", with: file.path).utf8),
+            )
         }
-        return ProcessResult(termination: .exit(0), stdout: Data("[\(output)]".utf8))
+        let snapshot = try #require(try runtime.container("local"))
+        let artifact = try #require(try runtime.image("localhost/ryoiki:local"))
+        let data = try #require(try runtime.volume("data"))
+        #expect(artifact.token == "reserved" && data.token == "reserved" && snapshot.spec.token == "reserved")
+        #expect(snapshot.digest == artifact.value && artifact.value == "sha256:\(digest)")
+        #expect(snapshot.spec.mounts == [
+            .init(source: "/host/source", destination: "/workspace"),
+            .init(volume: "data", destination: "/data"),
+        ])
+        #expect(data.value.source == snapshot.backingPath)
+        #expect(snapshot.spec.workdir == "/workspace" && snapshot.spec.useInit)
+        #expect(snapshot.spec.cpus == 2 && snapshot.spec.memoryBytes == 536_870_912)
     }
-    let snapshot = try #require(try runtime.container("local"))
-    let artifact = try #require(try runtime.image("localhost/ryoiki:local"))
-    let data = try #require(try runtime.volume("data"))
-    #expect(artifact.token == "reserved" && data.token == "reserved" && snapshot.spec.token == "reserved")
-    #expect(snapshot.digest == artifact.value && artifact.value == "sha256:\(digest)")
-    #expect(snapshot.spec.mounts == [
-        .init(source: "/host/source", destination: "/workspace"),
-        .init(volume: "data", destination: "/data"),
-    ])
-    #expect(data.value.source == snapshot.backingPath)
-    #expect(snapshot.spec.workdir == "/workspace" && snapshot.spec.useInit)
-    #expect(snapshot.spec.cpus == 2 && snapshot.spec.memoryBytes == 536_870_912)
 }
 
 @Test func `reject invalid and ambiguous image or volume inventories`() {
@@ -106,4 +113,51 @@ private let details = """
             "--workdir", "/workspace", "--mount", "type=volume,source=data,target=/data", "local", "-c", "idle",
         ],
     ])
+}
+
+@Test func `unchanged volume metadata cannot hide a missing or linked backing file`() throws {
+    try withDirectory { directory in
+        let files = FileManager.default
+        let file = directory.appending(path: "data.img")
+        let saved = directory.appending(path: "saved.img")
+        let inventory = "[\(volume)]".replacing("/host/data.img", with: file.path)
+        let runtime = AppleContainerRuntime { _, _ in
+            ProcessResult(termination: .exit(0), stdout: Data(inventory.utf8))
+        }
+        try Data([1]).write(to: file)
+        let initial = try #require(try runtime.volume("data"))
+        try files.moveItem(at: file, to: saved)
+        #expect(throws: ContainerRuntimeError.self) { try runtime.volume("data") }
+        try files.createSymbolicLink(at: file, withDestinationURL: saved)
+        #expect(throws: ContainerRuntimeError.self) { try runtime.volume("data") }
+        try files.removeItem(at: file)
+        try Data([2]).write(to: file)
+        let replacement = try #require(try runtime.volume("data"))
+        #expect(replacement.value != initial.value)
+    }
+}
+
+@Test func `reject unencodable mount paths before reserving or building`() throws {
+    try withDirectory { directory in
+        let root = directory.appending(path: "checkout:a,b")
+        try FileManager.default.moveItem(at: gitFixture(directory), to: root)
+        let workspace = try Workspace.discover(from: root)
+        let registry = WorkspaceRegistry(directory: directory.appending(path: "registry"))
+        let environment = ProjectConfiguration.Environment(containerfile: "Containerfile", cpus: nil, memoryBytes: nil)
+        let owner = try registry.withWorkspace(workspace, access: .registerIfNeeded) { $0 }
+        var calls = [[String]]()
+        let runtime = AppleContainerRuntime { arguments, _ in
+            calls.append(arguments)
+            return ProcessResult(termination: .exit(0), stdout: Data("[]".utf8))
+        }
+        let failure = ContainerRuntimeError.invalidRequest("Cannot encode mount paths combining ':' with ',' or '='.")
+        #expect(throws: failure) {
+            try registry.withContainer(for: workspace, preparing: environment, using: runtime) { _, _ in
+                Issue.record("Accepted an invalid mount")
+            }
+        }
+        let saved = try registry.withStore(create: false) { try $0.resources(for: owner) }
+        #expect(saved == nil)
+        #expect(calls.isEmpty)
+    }
 }

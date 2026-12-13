@@ -1,6 +1,7 @@
 // Copyright 2026 Duncan Hill
 // SPDX-License-Identifier: Apache-2.0
 
+import Darwin
 import Foundation
 
 extension AppleContainerRuntime: PreparationRuntime {
@@ -55,10 +56,25 @@ extension AppleContainerRuntime: PreparationRuntime {
             guard config.format == "ext4", config.source.hasPrefix("/"), !config.creationDate.isEmpty else {
                 throw invalid("Cannot verify data volume \(name).", result)
             }
-            volume = Labeled(token: config.labels[Self.tokenLabel],
-                             value: VolumeIdentity(source: config.source, created: config.creationDate))
+            let fileID = try backingFileID(config.source, result: result)
+            let identity = VolumeIdentity(source: config.source, created: config.creationDate, fileID: fileID)
+            volume = Labeled(token: config.labels[Self.tokenLabel], value: identity)
         }
         return volume
+    }
+
+    /// The volume service can still list metadata after its backing file is lost.
+    /// Keep the file identity across invocations, including external stops.
+    private func backingFileID(_ path: String, result: ProcessResult) throws -> String {
+        var info = stat()
+        let file = URL(filePath: path)
+        guard !path.utf8.contains(0), lstat(path, &info) == 0,
+              info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_size > 0,
+              let volume = try? file.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+        else {
+            throw invalid("Cannot verify volume backing file at \(path).", result)
+        }
+        return "\(volume):\(info.st_ino)"
     }
 
     func container(_ id: String) throws -> ObservedContainer? {

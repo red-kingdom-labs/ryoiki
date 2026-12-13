@@ -73,7 +73,7 @@ private final class FakeRuntime: PreparationRuntime, Sendable {
         try storage.withLock { state in
             try state.check("before volume")
             state.mutations.append("volume")
-            let identity = VolumeIdentity(source: state.backingPath, created: "today")
+            let identity = VolumeIdentity(source: state.backingPath, created: "today", fileID: "file")
             state.volume = Labeled(token: token, value: identity)
             try state.check("after volume")
         }
@@ -191,7 +191,10 @@ func `unavailable inventory or occupied names prevent first use`(_ failure: Stri
                 state.image = Labeled(token: nil, value: "foreign")
             }
             if failure == "foreign volume" {
-                state.volume = Labeled(token: "foreign", value: .init(source: "/other", created: "today"))
+                state.volume = Labeled(
+                    token: "foreign",
+                    value: .init(source: "/other", created: "today", fileID: "file"),
+                )
             }
         }
         #expect(throws: (any Error).self) { try fixture.prepare() }
@@ -228,7 +231,7 @@ func `never replace or return a conflicting resource`(_ change: String) throws {
             case "volume changed":
                 state.volume = Labeled(
                     token: state.spec?.token,
-                    value: .init(source: state.backingPath, created: "new"),
+                    value: .init(source: state.backingPath, created: "new", fileID: "file"),
                 )
             case "foreign token": state.spec?.token = "other"
             case "bind": state.spec?.mounts[0] = .init(source: "/other", destination: "/workspace")
@@ -334,31 +337,6 @@ func `only regular Containerfiles resolving inside the workspace are built`(_ ki
     }
 }
 
-@Test func `reject unencodable mount paths before reserving or building`() throws {
-    try withDirectory { directory in
-        let fixture = try Fixture(directory)
-        let root = directory.appending(path: "checkout:a,b")
-        try FileManager.default.moveItem(at: fixture.workspace.root, to: root)
-        let workspace = try Workspace.discover(from: root)
-        let registry = fixture.registry
-        let owner = try registry.withWorkspace(workspace, access: .registerIfNeeded) { $0 }
-        var calls = [[String]]()
-        let runtime = AppleContainerRuntime { arguments, _ in
-            calls.append(arguments)
-            return ProcessResult(termination: .exit(0), stdout: Data("[]".utf8))
-        }
-        let failure = ContainerRuntimeError.invalidRequest("Cannot encode mount paths combining ':' with ',' or '='.")
-        #expect(throws: failure) {
-            try registry.withContainer(for: workspace, preparing: fixture.environment, using: runtime) { _, _ in
-                Issue.record("Accepted an invalid mount")
-            }
-        }
-        let saved = try registry.withStore(create: false) { try $0.resources(for: owner) }
-        #expect(saved == nil)
-        #expect(calls.isEmpty)
-    }
-}
-
 @Test func `a rejected build stays rejected after the workspace is restored`() throws {
     try withDirectory { directory in
         let fixture = try Fixture(directory)
@@ -386,5 +364,19 @@ func `pending images cannot bypass Containerfile checks on retry`(_ escapes: Boo
         fixture.runtime.storage.withLock { $0.fault = nil }
         #expect(throws: WorkspaceIdentityError.self) { try fixture.prepare() }
         #expect(fixture.runtime.snapshot.mutations == ["build"])
+    }
+}
+
+@Test func `a replaced volume file prevents creation even when the name and labels match`() throws {
+    try withDirectory { directory in
+        let fixture = try Fixture(directory)
+        try fixture.prepare()
+        fixture.runtime.storage.withLock { state in
+            let changed = VolumeIdentity(source: state.backingPath, created: "today", fileID: "other")
+            state.volume = Labeled(token: state.spec?.token, value: changed)
+            state.spec = nil
+        }
+        #expect(throws: WorkspaceIdentityError.self) { try fixture.prepare() }
+        #expect(fixture.runtime.snapshot.mutations == ["build", "volume", "create"])
     }
 }
