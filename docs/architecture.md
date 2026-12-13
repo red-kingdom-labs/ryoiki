@@ -253,8 +253,9 @@ Starting services and running hooks remain separate lifecycle steps.
 
 ### Checking resources on retry
 
-1. Reserve a random ownership label and the original source path before
-   building. Derive the container name, image tag and volume name from
+1. Check that the runtime can express both mounts. Reserve a random
+   ownership label, the original source and resolved Containerfile paths
+   before building. Derive the container name, image tag and volume name from
    the workspace UUID. A matching name alone cannot establish ownership.
 2. Inspect the image after building and record its digest. Explicitly
    create and inspect the labeled volume, then record its backing path
@@ -265,8 +266,11 @@ Starting services and running hooks remain separate lifecycle steps.
    Recheck the workspace after slow operations. A verified move can update
    the owner path while the old mount still names a different directory.
    Refuse that mount and preserve the data.
-4. After interruption, inspect again before continuing. A matching labeled
-   resource can complete a pending step. A valid inventory can establish
+4. After interruption, inspect again before continuing. Recheck the
+   resolved Containerfile path before adopting a pending image. If the
+   workspace or build path failed validation after a build, record that
+   failure and refuse the image on retry, even if the original checkout
+   has been restored. A valid inventory can establish
    that a container is missing. A missing recorded image or data volume,
    ambiguous ownership or a runtime error halts preparation. No automatic
    deletion or repair runs.

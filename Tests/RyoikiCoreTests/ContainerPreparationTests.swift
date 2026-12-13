@@ -31,6 +31,8 @@ private final class FakeRuntime: PreparationRuntime, Sendable {
         storage.withLock { $0 }
     }
 
+    func validate(_: ContainerSpec) {}
+
     func image(_: String) throws -> Labeled<String>? {
         let state = snapshot
         try state.check("image")
@@ -329,5 +331,60 @@ func `only regular Containerfiles resolving inside the workspace are built`(_ ki
         #expect(throws: ContainerRuntimeError.self) { try fixture.prepare() }
         #expect(throws: ContainerRuntimeError.self) { try fixture.lookup() }
         #expect(fixture.runtime.snapshot.mutations == ["build", "volume", "create"])
+    }
+}
+
+@Test func `reject unencodable mount paths before reserving or building`() throws {
+    try withDirectory { directory in
+        let fixture = try Fixture(directory)
+        let root = directory.appending(path: "checkout:a,b")
+        try FileManager.default.moveItem(at: fixture.workspace.root, to: root)
+        let workspace = try Workspace.discover(from: root)
+        let registry = fixture.registry
+        let owner = try registry.withWorkspace(workspace, access: .registerIfNeeded) { $0 }
+        var calls = [[String]]()
+        let runtime = AppleContainerRuntime { arguments, _ in
+            calls.append(arguments)
+            return ProcessResult(termination: .exit(0), stdout: Data("[]".utf8))
+        }
+        let failure = ContainerRuntimeError.invalidRequest("Cannot encode mount paths combining ':' with ',' or '='.")
+        #expect(throws: failure) {
+            try registry.withContainer(for: workspace, preparing: fixture.environment, using: runtime) { _, _ in
+                Issue.record("Accepted an invalid mount")
+            }
+        }
+        let saved = try registry.withStore(create: false) { try $0.resources(for: owner) }
+        #expect(saved == nil)
+        #expect(calls.isEmpty)
+    }
+}
+
+@Test func `a rejected build stays rejected after the workspace is restored`() throws {
+    try withDirectory { directory in
+        let fixture = try Fixture(directory)
+        let config = fixture.workspace.root.appending(path: "ryoiki.toml")
+        let original = try Data(contentsOf: config)
+        fixture.runtime.storage.withLock { $0.fault = "changed configuration" }
+        #expect(throws: ConfigurationError.self) { try fixture.prepare() }
+        try original.write(to: config)
+        fixture.runtime.storage.withLock { $0.fault = nil }
+        #expect(throws: WorkspaceIdentityError.self) { try fixture.prepare() }
+        #expect(fixture.runtime.snapshot.mutations == ["build"])
+    }
+}
+
+@Test(arguments: [true, false])
+func `pending images cannot bypass Containerfile checks on retry`(_ escapes: Bool) throws {
+    try withDirectory { directory in
+        let fixture = try Fixture(directory)
+        fixture.runtime.storage.withLock { $0.fault = "after build" }
+        #expect(throws: ContainerRuntimeError.self) { try fixture.prepare() }
+        let file = fixture.workspace.root.appending(path: "dev/Containerfile")
+        let target = (escapes ? directory : fixture.workspace.root).appending(path: "other")
+        try FileManager.default.moveItem(at: file, to: target)
+        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
+        fixture.runtime.storage.withLock { $0.fault = nil }
+        #expect(throws: WorkspaceIdentityError.self) { try fixture.prepare() }
+        #expect(fixture.runtime.snapshot.mutations == ["build"])
     }
 }

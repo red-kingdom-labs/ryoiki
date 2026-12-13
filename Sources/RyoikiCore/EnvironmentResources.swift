@@ -23,6 +23,8 @@ struct ObservedContainer {
 /// Preparation cannot start, stop or delete resources. A nil result requires
 /// an unambiguous, successful inventory, even on a retry after a timeout.
 protocol PreparationRuntime {
+    /// Check whether the runtime can express the request before reserving any resources.
+    func validate(_ spec: ContainerSpec) throws
     func image(_ tag: String) throws -> Labeled<String>?
     func build(context: String, file: String, tag: String, token: String) throws
     func volume(_ name: String) throws -> Labeled<VolumeIdentity>?
@@ -35,6 +37,8 @@ struct EnvironmentResources: Equatable {
     let owner: UUID
     let token: UUID
     let source: String
+    var buildFile: String?
+    var rejected = false
     var digest: String?
     var volume: VolumeIdentity?
 

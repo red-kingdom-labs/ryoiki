@@ -44,7 +44,15 @@ package struct AppleContainerRuntime: ContainerRuntime {
         return state
     }
 
+    func validate(_ spec: ContainerSpec) throws {
+        _ = try createArguments(spec)
+    }
+
     package func create(_ spec: ContainerSpec) throws {
+        try capture("create", createArguments(spec), id: spec.id)
+    }
+
+    private func createArguments(_ spec: ContainerSpec) throws -> [String] {
         guard !spec.image.isEmpty, !spec.image.hasPrefix("-") else {
             throw ContainerRuntimeError.invalidRequest("Expected an image reference.")
         }
@@ -76,7 +84,7 @@ package struct AppleContainerRuntime: ContainerRuntime {
         for mount in spec.mounts {
             arguments += try mountArguments(mount)
         }
-        try capture("create", arguments + [spec.image] + spec.arguments, id: spec.id)
+        return arguments + [spec.image] + spec.arguments
     }
 
     private func mountArguments(_ mount: ContainerSpec.Mount) throws -> [String] {

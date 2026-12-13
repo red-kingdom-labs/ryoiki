@@ -66,9 +66,12 @@ final class WorkspaceStore {
             owner TEXT PRIMARY KEY REFERENCES owners(id),
             token TEXT UNIQUE NOT NULL,
             source TEXT NOT NULL,
+            build_file TEXT NOT NULL,
+            rejected INTEGER NOT NULL DEFAULT 0 CHECK (rejected IN (0, 1)),
             digest TEXT,
             volume_path TEXT UNIQUE,
             volume_created TEXT,
+            CHECK (rejected = 0 OR digest IS NULL),
             CHECK ((volume_path IS NULL) = (volume_created IS NULL)),
             CHECK (volume_path IS NULL OR digest IS NOT NULL)
         ) STRICT;
@@ -83,7 +86,10 @@ final class WorkspaceStore {
     }
 
     func resources(for owner: UUID) throws -> EnvironmentResources? {
-        let sql = "SELECT token, source, digest, volume_path, volume_created FROM resources WHERE owner = ?"
+        let sql = """
+        SELECT token, source, digest, volume_path, volume_created, build_file, rejected
+        FROM resources WHERE owner = ?
+        """
         return try statement(sql) { query in
             try bind([owner.uuidString], to: query)
             switch sqlite3_step(query) {
@@ -94,6 +100,8 @@ final class WorkspaceStore {
                     throw WorkspaceIdentityError.refused("Invalid resource token for \(owner).")
                 }
                 var record = try EnvironmentResources(owner: owner, token: token, source: row.text(1))
+                record.buildFile = try row.text(5)
+                record.rejected = sqlite3_column_int(query, 6) != 0
                 record.digest = try row.optional(2)
                 if let path = try row.optional(3) {
                     record.volume = try VolumeIdentity(source: path, created: row.text(4))
@@ -106,9 +114,15 @@ final class WorkspaceStore {
 
     func reserve(_ resources: EnvironmentResources) throws {
         try write("""
-        INSERT INTO resources (owner, token, source)
-        SELECT id, ?, ? FROM owners WHERE id = ? AND pending = 0
-        """, [resources.token.uuidString, resources.source, resources.owner.uuidString])
+        INSERT INTO resources (owner, token, source, build_file)
+        SELECT id, ?, ?, ? FROM owners WHERE id = ? AND pending = 0
+        """, [resources.token.uuidString, resources.source, resources.buildFile, resources.owner.uuidString])
+    }
+
+    func rejectBuild(_ resources: EnvironmentResources) throws {
+        try write("UPDATE resources SET rejected = 1 WHERE owner = ? AND token = ? AND digest IS NULL", [
+            resources.owner.uuidString, resources.token.uuidString,
+        ])
     }
 
     /// Commit each observation before the next runtime operation. A retry

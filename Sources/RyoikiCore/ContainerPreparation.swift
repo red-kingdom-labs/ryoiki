@@ -17,10 +17,16 @@ extension WorkspaceRegistry {
             try verifySource(workspace.root)
             let saved = try withStore(create: false) { try $0.resources(for: owner) }
             let record = saved ?? EnvironmentResources(owner: owner, token: UUID(), source: workspace.root.path)
+            guard !record.rejected else {
+                throw WorkspaceIdentityError.refused("A previous build of \(record.tag) failed workspace validation.")
+            }
             guard record.source == workspace.root.path else {
                 throw WorkspaceIdentityError.refused(
                     "Stale source for \(record.id). Recorded \(record.source), now \(workspace.root.path).",
                 )
+            }
+            if let environment {
+                try runtime.validate(record.specification(environment))
             }
             var preparation = ContainerPreparation(
                 workspace: workspace, registry: self, runtime: runtime, record: record,
@@ -102,17 +108,32 @@ private struct ContainerPreparation {
         _ environment: ProjectConfiguration.Environment, inventory: inout Inventory, reserved: Bool,
     ) throws {
         guard record.digest == nil else { return }
+        let file = try containerfile(environment.containerfile)
+        if reserved {
+            guard record.buildFile == file else {
+                throw WorkspaceIdentityError.refused("Containerfile changed for pending build of \(record.tag).")
+            }
+        } else {
+            record.buildFile = file
+            try registry.withStore(create: false) { try $0.reserve(record) }
+        }
         if inventory.image == nil {
-            let file = try containerfile(environment.containerfile)
-            if !reserved {
-                try registry.withStore(create: false) { try $0.reserve(record) }
+            // A timed-out command may have published its tag. Check the workspace
+            // even on command failure before allowing a retry to adopt the image.
+            let result = Result {
+                try runtime.build(context: record.source, file: file, tag: record.tag, token: record.label)
+                return try inspect(environment)
             }
-            try runtime.build(context: record.source, file: file, tag: record.tag, token: record.label)
-            guard try containerfile(environment.containerfile) == file else {
-                throw WorkspaceIdentityError.refused("Containerfile changed during build at \(file).")
+            do {
+                guard try containerfile(environment.containerfile) == file else {
+                    throw WorkspaceIdentityError.refused("Containerfile changed during build at \(file).")
+                }
+                try revalidate(environment)
+            } catch {
+                try registry.withStore(create: false) { try $0.rejectBuild(record) }
+                throw error
             }
-            inventory = try inspect(environment)
-            try revalidate(environment)
+            inventory = try result.get()
         }
         guard let digest = inventory.image else {
             throw WorkspaceIdentityError.refused("Build did not produce \(record.tag).")
