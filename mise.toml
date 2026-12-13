@@ -38,6 +38,11 @@ description = "Check the built CLI's output and exit codes"
 depends = ["build"]
 run = 'sh scripts/test-cli "$(swift build --show-bin-path)/ryoiki"'
 
+[tasks."test:network"]
+description = "Run the opt-in two-workspace network prototype on Apple container"
+depends = ["build"]
+run = 'python3 -B scripts/networking/probe.py "$(swift build --show-bin-path)/ryoiki"'
+
 [tasks."test:coverage"]
 description = "Run tests with coverage and print the report path"
 run = ["swift test --enable-code-coverage", "swift test --show-codecov-path"]
