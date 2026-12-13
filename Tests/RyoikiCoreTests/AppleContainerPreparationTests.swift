@@ -161,3 +161,40 @@ private let details = """
         #expect(calls.isEmpty)
     }
 }
+
+@Test(arguments: [true, false])
+func `fixture cleanup refuses replacement resources with matching labels`(_ replaceVolume: Bool) throws {
+    try withDirectory { directory in
+        let file = directory.appending(path: "data.img")
+        try Data([1]).write(to: file)
+        var record = EnvironmentResources(owner: UUID(), token: UUID(), source: directory.path)
+        let volumeEntry = volume.replacing("\"data\"", with: "\"\(record.volumeName)\"")
+            .replacing("/host/data.img", with: file.path).replacing("reserved", with: record.label)
+        let imageEntry = image.replacing("localhost/ryoiki:local", with: record.tag)
+            .replacing("reserved", with: record.label)
+        let runtime = AppleContainerRuntime { arguments, _ in
+            let output = switch arguments.first {
+            case "volume": "[\(volumeEntry)]"
+            case "image": "[\(imageEntry)]"
+            default: "[]"
+            }
+            return ProcessResult(termination: .exit(0), stdout: Data(output.utf8))
+        }
+        let initial = try #require(try runtime.volume(record.volumeName))
+        let artifact = try #require(try runtime.image(record.tag))
+        try #require(initial.token == record.label && artifact.token == record.label)
+        record.volume = initial.value
+        record.digest = artifact.value
+        if replaceVolume {
+            try FileManager.default.moveItem(at: file, to: directory.appending(path: "saved"))
+            try Data([2]).write(to: file)
+        } else {
+            record.digest = "different"
+        }
+        var calls = [[String]]()
+        #expect(throws: WorkspaceIdentityError.self) {
+            try removePreparationFixture(record, using: runtime) { calls.append($0) }
+        }
+        #expect(calls.isEmpty)
+    }
+}

@@ -49,27 +49,49 @@ func `apple container preparation smoke`() throws {
 private func cleanFixture(_ owner: UUID, registry: WorkspaceRegistry, runtime: AppleContainerRuntime) {
     do {
         guard let record = try registry.withStore(create: false, { try $0.resources(for: owner) }) else { return }
-        func remove(_ arguments: [String]) throws {
+        try removePreparationFixture(record, using: runtime) { arguments in
             let result = try runContainer(arguments)
             try #require(result.termination == .exit(0), "\(result.diagnostic)")
         }
-        if let container = try runtime.container(record.id) {
-            try record.verify(container, environment: nil)
-            try remove(["delete", "--force", record.id])
-            try #require(try runtime.inspect(record.id) == .missing)
-        }
-        if let volume = try runtime.volume(record.volumeName) {
-            try #require(volume.token == record.label)
-            try remove(["volume", "delete", record.volumeName])
-            try #require(try runtime.volume(record.volumeName) == nil)
-        }
-        if let image = try runtime.image(record.tag) {
-            try #require(image.token == record.label)
-            try remove(["image", "delete", record.tag])
-            try #require(try runtime.image(record.tag) == nil)
-        }
     } catch {
         Issue.record("Failed to clean up preparation fixture \(owner). \(error)")
+    }
+}
+
+func removePreparationFixture(
+    _ record: EnvironmentResources, using runtime: AppleContainerRuntime,
+    remove: ([String]) throws -> Void,
+) throws {
+    /// Check every recorded identity before the first deletion. Inspect again
+    /// after detaching the container before removing the volume and image.
+    func verifiedVolume() throws -> Bool {
+        let volume = try runtime.volume(record.volumeName)
+        guard volume?.value == record.volume, volume == nil || volume?.token == record.label else {
+            throw WorkspaceIdentityError.refused("Fixture volume changed for \(record.id).")
+        }
+        return volume != nil
+    }
+    func verifiedImage() throws -> Bool {
+        let image = try runtime.image(record.tag)
+        guard image?.value == record.digest, image == nil || image?.token == record.label else {
+            throw WorkspaceIdentityError.refused("Fixture image changed for \(record.id).")
+        }
+        return image != nil
+    }
+    _ = try verifiedVolume()
+    _ = try verifiedImage()
+    if let container = try runtime.container(record.id) {
+        try record.verify(container, environment: nil)
+        try remove(["delete", "--force", record.id])
+        try #require(try runtime.inspect(record.id) == .missing)
+    }
+    if try verifiedVolume() {
+        try remove(["volume", "delete", record.volumeName])
+        try #require(try runtime.volume(record.volumeName) == nil)
+    }
+    if try verifiedImage() {
+        try remove(["image", "delete", record.tag])
+        try #require(try runtime.image(record.tag) == nil)
     }
 }
 
