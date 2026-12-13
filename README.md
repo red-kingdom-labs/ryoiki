@@ -7,8 +7,8 @@ without competing for ports or interfering with each other’s services and data
 
 > [!NOTE]
 > Ryoiki is in early development. You can identify the current workspace
-> with `ryoiki status`. Environment management and `ryoiki.toml` are still
-> proposals.
+> with `ryoiki status`. `RyoikiCore` can load and validate `ryoiki.toml`.
+> The CLI does not run environments or project commands yet.
 
 ## Identify the current workspace
 
@@ -85,11 +85,16 @@ ryoiki run test
 ryoiki exec -- mix test --failed
 ```
 
-## Proposed project configuration
+<a id="proposed-project-configuration"></a>
 
-Check a `ryoiki.toml` into the repository so every workspace starts with the
-same configuration. In this Phoenix example, the project’s `Containerfile`
-provides Elixir and PostgreSQL.
+## Project configuration
+
+Put `ryoiki.toml` at the root shown by `ryoiki status`. Even when you work in
+a subdirectory with its own `ryoiki.toml`, the loader reads only the file at
+the workspace root. The loader requires that file. `status` ignores it.
+
+In this Phoenix example, the project’s `Containerfile` provides Elixir and
+PostgreSQL.
 
 ```toml
 [environment]
@@ -116,11 +121,57 @@ test = "mix test"
 precommit = "mix precommit"
 ```
 
+### Validation rules and defaults
+
+Only `[environment]` and its `containerfile` field are required. This
+minimal example uses a Containerfile in the `dev` directory.
+
+```toml
+[environment]
+containerfile = "dev/Containerfile"
+```
+
+- `containerfile` must be a nonblank relative file path that stays inside
+  the workspace after resolving `.` and `..` components. Validation checks
+  the path spelling without opening the Containerfile or following symlinks.
+- `cpus` takes a positive integer. `memory` takes a positive whole number
+  followed immediately by `MiB` or `GiB`, such as `"512MiB"`. The byte
+  count must fit in an unsigned 64-bit integer. Omit either limit to leave
+  it unspecified.
+- Omitted hooks, services and tasks are empty. Each hook takes an ordered
+  array of commands. Each named task takes one command. All commands must
+  be nonblank strings. Loading preserves arguments, quotes and whitespace
+  in the decoded strings and never expands or executes them.
+- Each service needs a `command` and a `ready` table. Its `phase` defaults
+  to `"infrastructure"`. Use `"app"` for application services.
+- `ready` requires exactly one of `command` or `tcp`. A TCP port must be an
+  integer from 1 to 65535. Always supply a `timeout` in positive whole
+  seconds, such as `"30s"`. The seconds must fit in a signed 64-bit integer.
+
+Task names must be unique after Unicode normalization. The same rule applies
+to service names. The loader rejects unknown fields and hook names.
+
+Errors distinguish missing and unreadable files, malformed TOML and invalid
+settings. They include the file path and the parser location when available
+or the invalid field.
+
+For example, this file is valid TOML but fails validation at
+`services.web.ready.tcp`. Change `0` to the port the server listens on.
+
+```toml
+[environment]
+containerfile = "Containerfile"
+
+[services.web]
+command = "mix phx.server"
+ready = { tcp = 0, timeout = "60s" }
+```
+
 ### Lifecycle hooks
 
-Hooks run automatically inside the container. Services start in the
-infrastructure phase by default. Here, Ryoiki waits for PostgreSQL to accept
-connections before running database setup and migrations, then starts Phoenix.
+Hooks will run automatically inside the container. In the Phoenix example,
+Ryoiki will wait for PostgreSQL to accept connections before running database
+setup and migrations, then start Phoenix.
 
 | Hook | When it runs |
 | --- | --- |
@@ -131,15 +182,15 @@ connections before running database setup and migrations, then starts Phoenix.
 | `before_stop` | Before a graceful shutdown, while services are still available |
 | `before_destroy` | Before permanent deletion of the environment |
 
-Running `ryoiki up` on a healthy environment skips startup hooks. A failed
-hook halts startup, and Ryoiki records `setup` as complete only after it
-succeeds. Rebuilding the container with the same data preserves that record.
+Running `ryoiki up` on a healthy environment will skip startup hooks. A failed
+hook will halt startup. Ryoiki will record `setup` as complete only after it
+succeeds and preserve that record when rebuilding with the same data.
 
 ### Tasks
 
-Tasks run on demand inside the current workspace’s container. In the example
-above, `ryoiki run test` runs `mix test`. Use `ryoiki exec --` for a one-off
-command that isn’t defined in `[tasks]`.
+Tasks will run on demand inside the current workspace’s container. In the
+Phoenix example, `ryoiki run test` will run `mix test`. The planned
+`ryoiki exec --` command will handle one-off commands outside `[tasks]`.
 
 ## Developing Ryoiki
 

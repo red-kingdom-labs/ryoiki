@@ -1,5 +1,5 @@
 {
-  "originHash" : "77b841b4721cd89840f8ec28c33b296a430b86c7ef4491d11ce53d56702d68ba",
+  "originHash" : "231329fc1a8747f91321011ba285db641b19d1b74041e3cd9786b0d25111c0f7",
   "pins" : [
     {
       "identity" : "swift-argument-parser",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "6a52f3251125d74daf04fcbd5e6f08a75d074382",
         "version" : "1.8.2"
+      }
+    },
+    {
+      "identity" : "tomldecoder",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/dduan/TOMLDecoder.git",
+      "state" : {
+        "revision" : "a2bbd2796fe3064e107de18cb56031052c4fa899",
+        "version" : "0.4.5"
       }
     }
   ],

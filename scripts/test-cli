@@ -75,6 +75,7 @@ git -C "$regular" -c user.name=Tester -c user.email=test@example.invalid commit 
 git -C "$regular" worktree add -q --detach "$linked" HEAD
 test -f "$linked/.git"
 for root in "$colocated" "$additional" "$regular" "$linked"; do
+    test ! -e "$root/ryoiki.toml"
     mkdir -p "$root/one/two"
     echo "uncommitted $root" >"$root/file"
 done
@@ -100,6 +101,12 @@ check_workspace "$additional" jj feature
 )
 snapshot >"$tmp/after"
 diff -u "$tmp/before" "$tmp/after"
+
+# Even a malformed project configuration must not affect workspace discovery.
+echo '[broken' >"$additional/ryoiki.toml"
+echo '[broken' >"$regular/ryoiki.toml"
+check_workspace "$additional" jj feature
+check_workspace "$regular" git
 
 # User template aliases must not override the provider's workspace fields.
 cat >>"$JJ_CONFIG" <<'CONFIG'

@@ -7,8 +7,10 @@ same service ports without sharing a database.
 > [!NOTE]
 > The [CLI](../Sources/RyoikiCLI/Status.swift) uses
 > [RyoikiCore](../Sources/RyoikiCore/Workspace.swift) to discover the current
-> workspace for `ryoiki status`. The command is read-only. The identity
-> checks and environment commands described below are planned features.
+> workspace for `ryoiki status`. The command is read-only and skips
+> configuration. The [configuration loader](../Sources/RyoikiCore/ConfigurationLoader.swift)
+> accepts a discovered workspace and validates its root `ryoiki.toml` without
+> running commands. Identity checks and environment commands are planned.
 
 ## One environment per workspace
 
@@ -302,4 +304,4 @@ the previous data.
 
 [apple]: https://github.com/apple/container/blob/1.7.1/docs/technical-overview.md
 [inspection]: https://github.com/apple/container/blob/1.7.1/docs/container-inspection.md
-[example]: ../README.md#proposed-project-configuration
+[example]: ../README.md#project-configuration
