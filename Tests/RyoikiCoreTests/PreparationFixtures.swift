@@ -8,6 +8,7 @@ import Synchronization
 final class FakeRuntime: LifecycleRuntime, Sendable {
     struct Storage: Sendable {
         var mutations: [String] = []
+        var commands: [(id: String, arguments: [String])] = []
         var fault: String?
         var beforeStart: (@Sendable (FakeRuntime) throws -> Void)?
         var onInspection: (@Sendable (ContainerState) throws -> Void)?
@@ -92,6 +93,11 @@ final class FakeRuntime: LifecycleRuntime, Sendable {
             }
             try state.check("after create")
         }
+    }
+
+    func replaceWithExec(_ command: [String], in id: String) throws -> Never {
+        storage.withLock { $0.commands.append((id, command)) }
+        throw ContainerRuntimeError.unavailable("simulated handoff failure")
     }
 
     func start(_ id: String) throws {

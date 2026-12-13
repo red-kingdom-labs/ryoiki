@@ -120,10 +120,14 @@ chmod +x "$tmp/runtime/container"
 export PATH="$tmp/runtime:$PATH"
 
 check_error() {
+    directory=$1
+    expected_exit=$2
+    diagnostic=$3
+    shift 3
     result=0
-    (cd "$1" && "$cli" "$2" ${3:+"$3"}) >"$tmp/out" 2>"$tmp/err" || result=$?
-    if [ "$result" -ne "$4" ] || [ -s "$tmp/out" ] || ! grep -Fq "$5" "$tmp/err"; then
-        echo "Unexpected $2 output or exit $result in $1" >&2
+    (cd "$directory" && "$cli" "$@") >"$tmp/out" 2>"$tmp/err" || result=$?
+    if [ "$result" -ne "$expected_exit" ] || [ -s "$tmp/out" ] || ! grep -Fq "$diagnostic" "$tmp/err"; then
+        echo "Unexpected $1 output or exit $result in $directory" >&2
         cat "$tmp/out" "$tmp/err" >&2
         exit 1
     fi
@@ -131,21 +135,30 @@ check_error() {
 
 for command in up stop; do
     "$cli" "$command" --help | grep -q "^USAGE: ryoiki $command$"
-    check_error "$tmp/repos" "$command" extra 64 "Unexpected argument"
-    check_error "$tmp/repos" "$command" --force 64 "Unknown option"
-    check_error "$tmp/repos" "$command" "" 1 "No jj workspace or Git worktree"
+    check_error "$tmp/repos" 64 "Unexpected argument" "$command" extra
+    check_error "$tmp/repos" 64 "Unknown option" "$command" --force
+    check_error "$tmp/repos" 1 "No jj workspace or Git worktree" "$command"
 done
+"$cli" exec --help | grep -q '^USAGE: ryoiki exec -- '
+check_error "$tmp/repos" 64 "Expected a command after '--'" exec
+check_error "$tmp/repos" 64 "Expected a command after '--'" exec true
+check_error "$tmp/repos" 64 "Expected a command after '--'" exec --
+check_error "$tmp/repos" 64 "Expected a command after '--'" exec -- "" true
+check_error "$tmp/repos" 1 "No jj workspace or Git worktree" exec -- tool --help
 for root in "$colocated" "$additional" "$regular" "$linked"; do
     sub="$root/one/two"
     printf '[environment]\ncontainerfile = "Containerfile"\n' >"$sub/ryoiki.toml"
     for command in up stop; do
-        check_error "$sub" "$command" "" 1 "Missing required configuration file $root/ryoiki.toml"
+        check_error "$sub" 1 "Missing required configuration file $root/ryoiki.toml" "$command"
     done
+    check_error "$sub" 1 "Missing required configuration file $root/ryoiki.toml" exec -- true
     echo '[broken' >"$root/ryoiki.toml"
     for command in up stop; do
-        check_error "$sub" "$command" "" 1 "Malformed TOML in $root/ryoiki.toml"
+        check_error "$sub" 1 "Malformed TOML in $root/ryoiki.toml" "$command"
     done
+    check_error "$sub" 1 "Malformed TOML in $root/ryoiki.toml" exec -- true
     cp "$sub/ryoiki.toml" "$root/ryoiki.toml"
+    check_error "$sub" 1 "No environment registered for $root. Run 'ryoiki up' first." exec -- true
     (cd "$sub" && "$cli" stop) >"$tmp/out" 2>"$tmp/err"
     test ! -s "$tmp/err"
     echo "No container for $root" >"$tmp/expected"
@@ -155,10 +168,11 @@ test ! -e "$HOME/Library/Application Support/Ryoiki"
 test ! -e "$HOME/calls"
 : >"$tmp/expected-calls"
 for root in "$colocated" "$additional" "$regular" "$linked"; do
-    check_error "$root/one/two" up "" 1 "runtime offline"
+    check_error "$root/one/two" 1 "runtime offline" up
     test -f "$HOME/Library/Application Support/Ryoiki/registry.sqlite3"
-    check_error "$root" stop "" 1 "runtime offline"
-    printf 'list\nlist\n' >>"$tmp/expected-calls"
+    check_error "$root" 1 "runtime offline" stop
+    check_error "$root/one/two" 1 "runtime offline" exec -- true
+    printf 'list\nlist\nlist\n' >>"$tmp/expected-calls"
     diff -u "$tmp/expected-calls" "$HOME/calls"
 done
 
