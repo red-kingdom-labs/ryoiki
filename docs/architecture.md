@@ -310,10 +310,10 @@ requested resource limits. It never provisions or starts a container.
 
 The [Apple adapter](../Sources/RyoikiCore/AppleContainerRuntime.swift) builds
 one argument array for both attached execution and process replacement.
-It uses `container exec --interactive` with the verified container ID and
-literal arguments. This keeps stdin open and uses the guest working
-directory `/workspace`. No implicit shell, TTY or host path translation
-is involved.
+It ends host option parsing with `container exec --interactive --` before
+passing the verified container ID and literal command arguments. This
+keeps stdin open and uses the guest working directory `/workspace`. No
+implicit shell, TTY or host path translation is involved.
 
 For the public command, `execv` replaces Ryoiki with the resolved Apple CLI.
 The caller keeps the same PID and standard descriptors. A successful

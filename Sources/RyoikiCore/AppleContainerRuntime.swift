@@ -137,7 +137,9 @@ package struct AppleContainerRuntime: ContainerRuntime {
         guard let executable = command.first, !executable.isEmpty else {
             throw ContainerRuntimeError.invalidRequest("Expected a command to execute.")
         }
-        return ["exec", "--interactive", id] + command
+        // End host option parsing before the ID. After the ID, even "--"
+        // belongs to the guest command and must be passed through.
+        return ["exec", "--interactive", "--", id] + command
     }
 
     package func stop(_ id: String) throws {

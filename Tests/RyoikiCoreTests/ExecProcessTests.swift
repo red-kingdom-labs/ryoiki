@@ -6,7 +6,7 @@ import Foundation
 @testable import RyoikiCore
 import Testing
 
-private let stubArguments = ["a b", "", "--help", "--", "$HOME", "*", "a\nb", "'quoted'", ";exit 99"]
+private let stubArguments = ["a b", "", "---", "--help", "--", "$HOME", "*", "a\nb", "'quoted'", ";exit 99"]
 
 /// The adapter replaces the invoking process, so exercise it only in an exit
 /// test with an isolated PATH. The stub never evaluates the guest arguments.
@@ -25,8 +25,8 @@ private func handOff(_ directory: URL, command: [String]) throws -> Never {
     let stub = directory.appending(path: "container")
     let script = #"""
     #!/bin/sh
-    test "$1" = exec && test "$2" = --interactive && test "$3" = test-guest || exit 91
-    shift 3
+    test "$1" = exec && test "$2" = --interactive && test "$3" = -- && test "$4" = test-guest || exit 91
+    shift 4
     case "$1" in
         signal) kill -TERM "$$"; exit 92 ;;
         missing) exit 127 ;;

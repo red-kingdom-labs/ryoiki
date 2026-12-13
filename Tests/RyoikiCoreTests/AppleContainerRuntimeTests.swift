@@ -126,10 +126,10 @@ private let listArguments = ["list", "--all", "--format", "json"]
 
 @Test func `exec forwards streams and literal argv and returns the observed termination`() throws {
     let streams = ProcessStreams()
-    let command = ["tool", "-i", "--", "", "a b", "a\nb", "*", "$HOME", "a;b", "'\""]
+    let command = ["tool", "-i", "---", "--", "", "a b", "a\nb", "*", "$HOME", "a;b", "'\""]
     for termination in [ProcessTermination.exit(0), .exit(37), .exit(127), .signal(SIGINT)] {
         let runtime = AppleContainerRuntime { arguments, attached in
-            #expect(arguments == ["exec", "--interactive", "blue"] + command)
+            #expect(arguments == ["exec", "--interactive", "--", "blue"] + command)
             #expect(attached?.stdin === streams.stdin)
             #expect(attached?.stdout === streams.stdout)
             #expect(attached?.stderr === streams.stderr)

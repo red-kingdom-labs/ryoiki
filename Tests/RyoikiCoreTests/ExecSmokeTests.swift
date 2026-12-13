@@ -25,14 +25,15 @@ extension SmokeCLI {
     private func checkOptionBoundary(in root: URL) throws {
         // Even an executable named like a host option must reach the guest.
         let install = #"""
-        printf '%s\n' '#!/bin/sh' 'printf guest' 'exit 127' > /usr/local/bin/--help
+        printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$@"' 'exit 127' > /usr/local/bin/--help
         chmod +x /usr/local/bin/--help
         """#
         let setup = try runProcess(process(["exec", "--", "sh", "-ec", install], in: root))
         try #require(setup.termination == .exit(0), "\(setup.diagnostic)")
-        let result = try runProcess(process(["exec", "--", "--help"], in: root))
+        let arguments = ["exec", "--", "--help", "--generate-completion-script", "zsh"]
+        let result = try runProcess(process(arguments, in: root))
         #expect(result.termination == .exit(127), "\(result.diagnostic)")
-        #expect(result.stdout == Data("guest".utf8))
+        #expect(result.stdout == Data("--generate-completion-script\nzsh\n".utf8))
         #expect(result.stderr.isEmpty)
     }
 
@@ -44,7 +45,20 @@ extension SmokeCLI {
         printf '\376\000' >&2
         exit 37
         """#
-        let arguments = ["a b", "", "--", "--help", "-t", "--version", "a\nb", "$HOME", "*", "'quoted'"]
+        let arguments = [
+            "a b",
+            "",
+            "---",
+            "---text",
+            "--help",
+            "-t",
+            "--version",
+            "--",
+            "a\nb",
+            "$HOME",
+            "*",
+            "'quoted'",
+        ]
         let cli = process(["exec", "--", "sh", "-ec", script, "probe"] + arguments, in: root)
         let input = Pipe()
         let output = Pipe()

@@ -46,7 +46,7 @@ import Testing
 }
 
 @Test func `exec captures everything after the first separator`() throws {
-    for executable in ["tool", "--help", "--version", "--", "-i"] {
+    for executable in ["tool", "--help", "--version", "--", "---", "--generate-completion-script", "-i"] {
         let arguments = [executable, "a b", "", "--", "-x", "--help", "a\nb", "$HOME", "*", "💡"]
         let parsed = try Ryoiki.parseAsRoot(["exec", "--"] + arguments)
         let command = try #require(parsed as? ExecCommand)
