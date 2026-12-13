@@ -275,11 +275,55 @@ lint, and unit test checks as CI.
 | `mise run format` | Apply Swift formatting |
 | `mise run test` | Run the Swift Testing suite |
 | `mise run test:integration` | Check the built CLI in temporary jj and Git repositories |
+| `mise run dogfood` | Run ShellCheck in this workspace’s Linux container |
 | `mise run test:coverage` | Generate a coverage report and print its path |
 | `mise run build:release` | Build the optimized executable |
 | `mise run clean` | Remove SwiftPM build artifacts |
 
 Use `mise tasks` to list all available tasks.
+
+### Check local edits with Ryoiki
+
+This optional task uses Ryoiki’s own `ryoiki.toml` and `dev/Containerfile`.
+Use a trusted checkout. The workspace root is the build context and the
+container can write to it. Keep secrets out of the checkout.
+
+On the Mac, install [Apple’s `container`][container] on your `PATH`. Run
+`container system status` and start the service with `container system start`
+if needed. Allow kernel installation on first use. Check
+`container builder status` and run `container builder start` if needed. See
+[builder configuration](#smoke-test-container-preparation) if Rosetta is
+unavailable. The first image build needs network access to pull Alpine 3.23
+and install ShellCheck.
+
+From the root of a fresh workspace, review `mise.toml` before trusting it.
+
+```sh
+mise trust
+mise install --locked
+mise run dogfood
+```
+
+Mise builds the CLI on macOS and uses that checkout’s executable for
+`up` and `exec -- sh scripts/check-guest`. ShellCheck reads `scripts/doctor`
+and `scripts/test-cli` from the live `/workspace` mount in Linux. Swift
+builds, tests and version control stay on the Mac.
+
+Edit either script on the Mac and rerun `mise run dogfood`. It reuses a
+running container or resumes a stopped one. A failed check prints diagnostics
+and exits nonzero. The container stays running after either result, so you
+can fix the script and try again without interrupting other commands.
+Source edits need no image rebuild. Changes to the Containerfile do not
+trigger one automatically.
+
+When you’re finished, stop this workspace with the same local binary.
+
+```sh
+mise exec -- "$(swift build --show-bin-path)/ryoiki" stop
+```
+
+Stopping keeps the workspace registration, container, image and `/data`
+volume. The shared service, builder and build cache remain in place.
 
 ### Smoke test the container adapter
 
