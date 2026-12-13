@@ -223,6 +223,33 @@ lint, and unit test checks as CI.
 
 Use `mise tasks` to list all available tasks.
 
+### Smoke test the container adapter
+
+This optional test runs a real Linux container. Use an Apple silicon Mac on
+macOS 26 or later with [Apple’s `container`][container] on your `PATH`. The
+adapter has been tested with version 1.7.1. Check `container system status`
+and run `container system start` if needed. Allow the kernel installation
+on first use. Check `container image list` and, if Alpine 3.23 is missing,
+run `container image pull alpine:3.23`.
+
+From the repository root, run the test separately from `mise run check`.
+
+```sh
+RYOIKI_CONTAINER_SMOKE=1 swift test --filter 'apple container smoke'
+```
+
+Expect one passing test. It prints a unique `ryoiki-smoke-…` ID, checks
+that the ID is unused, creates a stopped container and starts it. A guest
+command reads a temporary mount and stdin, echoes literal arguments, writes
+to stderr and exits with status 37. The test checks each result, then stops,
+restarts and stops the container, checking its state at each step.
+
+The test removes its temporary directory and deletes only the container it
+successfully created. It verifies that the ID is missing again. If interrupted,
+confirm the printed ID belongs to this run with `container inspect <id>`
+before running `container delete --force <id>`. The test leaves the service
+and cached images in place.
+
 ## Behind the name
 
 Ryoiki is a nod to Jujutsu (`jj`) by way of *Jujutsu Kaisen*. The Japanese

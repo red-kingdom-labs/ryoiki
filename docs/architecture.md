@@ -80,10 +80,22 @@ VM or changing a real repository.
   setup succeeded for its current data. SQLite is the proposed store. The
   manager checks those records against the runtime on each invocation so it
   can detect a container stopped outside Ryoiki.
-- The **container runtime** initially uses Apple’s `container` CLI and its
-  [machine-readable output][inspection]. Apple’s service manages the VMs,
-  so Ryoiki needs no background daemon. A Swift API client could replace the
-  CLI integration later without changing lifecycle logic.
+- The [**container runtime**](../Sources/RyoikiCore/ContainerRuntime.swift)
+  exposes inspection, creation, start, command execution and stop. The
+  [Apple adapter](../Sources/RyoikiCore/AppleContainerRuntime.swift) uses
+  the host’s `container` CLI. Apple’s service manages the VMs, so Ryoiki
+  needs no background daemon. The protocol allows a future Swift API client
+  to replace the CLI without changing lifecycle logic.
+
+The adapter reads the [JSON list of all containers][inspection], including
+stopped ones. Only a successful, valid listing without the exact ID means
+the container is missing. An ambiguous ID, an indeterminate state or a failed
+lookup raises an error. Inspection never creates or starts a container.
+
+Commands receive an argument array and separate standard streams. The adapter
+returns the CLI process’s exit code or terminating signal. The caller decides
+how to handle a nonzero exit. A CLI error and a guest command can produce the
+same exit code, so callers must preserve stderr.
 
 ## Workspace identity
 

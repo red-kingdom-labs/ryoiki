@@ -27,3 +27,13 @@ import Testing
     let result = try runCommand("sh", ["-c", script], in: .currentDirectory())
     #expect(result == "resolved\n")
 }
+
+@Test func `process capture keeps separate bytes and the child signal`() throws {
+    let process = Process()
+    process.executableURL = URL(filePath: "/bin/sh")
+    process.arguments = ["-c", #"printf '\377'; printf 'before exit' >&2; kill -TERM $$"#]
+    let result = try runProcess(process)
+    #expect(result.stdout == Data([0xFF]))
+    #expect(result.stderr == Data("before exit".utf8))
+    #expect(result.termination == .signal(SIGTERM))
+}
