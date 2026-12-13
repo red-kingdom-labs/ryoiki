@@ -30,12 +30,23 @@ package struct Workspace: Equatable {
         guard var root = directory.physicalDirectory else {
             throw WorkspaceError.cannotInspect(directory, "Cannot resolve the directory path.")
         }
+        let start = root
+        let startID = try? WorkspaceLayout.directoryID(start)
         while true {
+            let rootID = try? WorkspaceLayout.directoryID(root)
             // Search by directory first. jj wins only when the markers share a root.
             for provider in providers {
                 let marker = root.appending(path: ".\(provider.command)")
                 guard try exists(marker) else { continue }
-                return try provider.resolve(at: root, run: run)
+                let workspace = try provider.resolve(at: root, run: run)
+                // Provider output identifies a path. The caller and checkout
+                // must still occupy the directories where discovery started.
+                guard workspace.discoveredRootID == rootID,
+                      (try? WorkspaceLayout.directoryID(start)) == startID
+                else {
+                    throw WorkspaceError.cannotInspect(root, "Working copy changed during discovery.")
+                }
+                return workspace
             }
             guard root.path != "/" else { throw WorkspaceError.notFound }
             root.deleteLastPathComponent()

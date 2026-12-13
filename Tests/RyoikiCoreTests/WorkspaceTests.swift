@@ -116,3 +116,22 @@ func withDirectory(_ body: (URL) throws -> Void) throws {
         }
     }
 }
+
+@Test func `replacing the checkout during provider discovery fails`() throws {
+    try withDirectory { directory in
+        let root = try gitFixture(directory)
+        let other = directory.appending(path: "other")
+        try fixtureCommand(directory, "git", "init", "-q", other.path)
+        let files = FileManager.default
+        let retired = directory.appending(path: "retired")
+        #expect(throws: WorkspaceError.self) {
+            try Workspace.discover(from: root) { command, args, location in
+                let result = try runCommand(command, args, in: location)
+                try files.moveItem(at: root, to: retired)
+                try files.moveItem(at: other, to: root)
+                return result
+            }
+        }
+        #expect(try entryExists(retired.path))
+    }
+}
