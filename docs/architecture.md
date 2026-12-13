@@ -11,9 +11,9 @@ same service ports without sharing a database.
 > configuration. The [configuration loader](../Sources/RyoikiCore/ConfigurationLoader.swift)
 > accepts a discovered workspace and validates its root `ryoiki.toml` without
 > running commands. The [registry](../Sources/RyoikiCore/WorkspaceRegistry.swift)
-> verifies workspace identity. RyoikiCore can also
-> [prepare a container](#container-preparation). The CLI does not use the
-> registry or start environments yet.
+> verifies workspace identity. [`up` and `stop`](../Sources/RyoikiCLI/Lifecycle.swift)
+> use the [environment manager](../Sources/RyoikiCore/EnvironmentManager.swift)
+> to control the workspace container. Service management is planned.
 
 ## One environment per workspace
 
@@ -32,7 +32,7 @@ copy and matches the physical root to a single workspace name. For Git,
 it asks for the worktree's top-level directory. Discovery needs no
 bookmark or branch.
 
-The workspace will own the environment across revisions. A developer can run
+The workspace owns the environment across revisions. A developer can run
 `jj new`, rebase a change, or work without a bookmark and keep the same
 database. Switching Git branches or detaching HEAD also preserves the
 environment. Two workspaces at the same revision get separate databases.
@@ -77,7 +77,7 @@ uses Swift protocols so we can test lifecycle decisions without starting a
 VM or changing a real repository.
 
 - The **workspace provider** resolves the root and, for jj, the workspace
-  name. Before selecting resources, the environment manager will verify
+  name. Before selecting resources, the environment manager verifies
   [workspace identity](#workspace-identity).
 - **Local state** pairs workspaces with IDs in a per-user SQLite registry.
   Resource records identify the image, source and persistent data. The
@@ -108,7 +108,7 @@ the move, your database should follow you to `green`. If you then create
 a new worktree at `blue`, it should start with its own data, even if both
 worktrees point to the same commit.
 
-An environment command will check three sources of evidence before it
+An environment command checks three sources of evidence before it
 selects any data. The [examples](#reproducing-the-identity-checks) show
 why each check matters.
 
@@ -188,7 +188,7 @@ belongs to each owner before changing anything.
 ### Registration and locking
 
 [WorkspaceRegistry](../Sources/RyoikiCore/WorkspaceRegistry.swift) defaults
-to looking up an existing owner. Only startup should request registration.
+to looking up an existing owner. Only `up` requests registration.
 The caller must discover the workspace and validate its configuration first.
 Discovery records the physical root ID when available. The registry requires
 that ID to match the current root before it selects an owner.
@@ -225,8 +225,7 @@ After selecting an ID, release the registration lock before waiting for
 that ID's exclusive lock. Under the ID lock, briefly reacquire the registry
 lock to verify the owner again and refresh the saved evidence. The caller
 then runs with just the ID lock held. A slow startup in one working copy
-leaves other workspaces free to proceed. Recovery commands and lifecycle
-integration are still planned.
+leaves other workspaces free to proceed. Recovery commands are still planned.
 
 ## Container preparation
 
@@ -278,8 +277,32 @@ Starting services and running hooks remain separate lifecycle steps.
 
 ## Startup and recovery
 
-Consider the [Phoenix configuration in the README][example]. The proposed
-`ryoiki up` command follows this sequence.
+Both commands discover the nearest working copy and require its valid root
+configuration. They use the workspace lock through the final inspection.
+The registry lock and database transactions never span container commands.
+
+- `up` [prepares the container](#container-preparation) and starts it once
+  if stopped. A verified running container already satisfies the request.
+  A later invocation can resume a container stopped outside Ryoiki or
+  recreate a missing one from its verified image and data.
+- `stop` looks up an existing owner. It succeeds without allocating resources
+  on a fresh checkout, on confirmed absence or when already stopped. It
+  verifies the owner, process, image and mounts before stopping a running
+  container. A valid change to the configured limits does not block shutdown.
+  Missing ownership evidence for a registered workspace remains an error.
+
+After a successful start or stop, inspect the same resources again without
+creating anything. Verify both ownership and the requested state. Report
+command errors, conflicting evidence, disappearance or unexpected state.
+The next invocation checks live state before deciding what to do. These
+checks serialize Ryoiki commands for one owner. An external tool can still
+change the container between inspection and action.
+
+### Planned service lifecycle
+
+Today `up` confirms only that the container is running. The
+[Phoenix configuration in the README][example] illustrates the planned
+sequence once hooks and services are supported.
 
 1. Resolve the workspace and load its configuration. Serialize registration
    and startup so simultaneous calls cannot initialize the workspace twice.

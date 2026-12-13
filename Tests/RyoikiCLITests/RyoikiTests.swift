@@ -34,3 +34,13 @@ import Testing
         try Ryoiki.parse(["--unknown-option"])
     }
 }
+
+@Test func `lifecycle commands accept no arguments`() throws {
+    #expect(try Ryoiki.parseAsRoot(["up"]) is UpCommand)
+    #expect(try Ryoiki.parseAsRoot(["stop"]) is StopCommand)
+    for command in ["up", "stop"] {
+        #expect(Ryoiki.helpMessage().contains(command))
+        #expect(throws: (any Error).self) { try Ryoiki.parseAsRoot([command, "extra"]) }
+        #expect(throws: (any Error).self) { try Ryoiki.parseAsRoot([command, "--force"]) }
+    }
+}

@@ -8,8 +8,8 @@ struct Ryoiki: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "ryoiki",
         abstract: "Isolated development environments for jj workspaces and Git worktrees on macOS.",
-        discussion: "Ryoiki is in development. Environment management is not available yet.",
+        discussion: "Container lifecycle commands require a trusted workspace with a root ryoiki.toml.",
         version: "0.1.0-dev",
-        subcommands: [Status.self],
+        subcommands: [Status.self, UpCommand.self, StopCommand.self],
     )
 }

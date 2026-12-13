@@ -101,8 +101,19 @@ extension URL {
     }
 }
 
-package enum WorkspaceError: Error, Equatable {
+package enum WorkspaceError: Error, Equatable, CustomStringConvertible {
     case notFound
     case cannotInspect(URL, String)
     case providerFailed(String, String)
+
+    package var description: String {
+        switch self {
+        case .notFound:
+            "No jj workspace or Git worktree found."
+        case let .cannotInspect(marker, reason):
+            "Cannot inspect \(marker.path). \(reason)"
+        case let .providerFailed(provider, reason):
+            "\(provider) workspace discovery failed. \(reason)"
+        }
+    }
 }

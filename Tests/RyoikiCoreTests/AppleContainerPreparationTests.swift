@@ -152,7 +152,7 @@ private let details = """
         }
         let failure = ContainerRuntimeError.invalidRequest("Cannot encode mount paths combining ':' with ',' or '='.")
         #expect(throws: failure) {
-            try registry.withContainer(for: workspace, preparing: environment, using: runtime) { _, _ in
+            try registry.withContainer(for: workspace, preparing: environment, using: runtime) { _, _, _ in
                 Issue.record("Accepted an invalid mount")
             }
         }

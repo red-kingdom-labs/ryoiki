@@ -17,12 +17,12 @@ func `apple container preparation smoke`() throws {
         print("Preparation fixture owner \(owner)")
         defer { cleanFixture(owner, registry: registry, runtime: runtime) }
 
-        let id = try registry.withContainer(for: workspace, preparing: environment, using: runtime) { id, state in
+        let id = try registry.withContainer(for: workspace, preparing: environment, using: runtime) { id, state, _ in
             try #require(state == .stopped)
             return id
         }
         try runtime.start(id)
-        try registry.withContainer(for: workspace, preparing: environment, using: runtime) { current, state in
+        try registry.withContainer(for: workspace, preparing: environment, using: runtime) { current, state, _ in
             try #require(current == id && state == .running)
             let command = """
             set -e
@@ -36,7 +36,7 @@ func `apple container preparation smoke`() throws {
         #expect(try String(contentsOf: root.appending(path: "edited"), encoding: .utf8) == "live")
         try runtime.stop(id)
         try Data("changed".utf8).write(to: root.appending(path: "edited"))
-        try registry.withContainer(for: workspace, using: runtime) { current, state in
+        try registry.withContainer(for: workspace, using: runtime) { current, state, _ in
             try #require(current == id && state == .stopped)
         }
         try runtime.start(id)
@@ -46,15 +46,18 @@ func `apple container preparation smoke`() throws {
     }
 }
 
-private func cleanFixture(_ owner: UUID, registry: WorkspaceRegistry, runtime: AppleContainerRuntime) {
+@discardableResult
+func cleanFixture(_ owner: UUID, registry: WorkspaceRegistry, runtime: AppleContainerRuntime) -> Bool {
     do {
-        guard let record = try registry.withStore(create: false, { try $0.resources(for: owner) }) else { return }
+        guard let record = try registry.withStore(create: false, { try $0.resources(for: owner) }) else { return true }
         try removePreparationFixture(record, using: runtime) { arguments in
             let result = try runContainer(arguments)
             try #require(result.termination == .exit(0), "\(result.diagnostic)")
         }
+        return true
     } catch {
         Issue.record("Failed to clean up preparation fixture \(owner). \(error)")
+        return false
     }
 }
 
@@ -95,7 +98,7 @@ func removePreparationFixture(
     }
 }
 
-private func preparationProject(_ directory: URL) throws -> URL {
+func preparationProject(_ directory: URL) throws -> URL {
     let root = try gitFixture(directory)
     try FileManager.default.createDirectory(at: root.appending(path: "dev"), withIntermediateDirectories: false)
     let file = root.appending(path: "dev/Containerfile")
