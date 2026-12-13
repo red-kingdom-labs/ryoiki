@@ -111,9 +111,25 @@ private func mark(_ root: URL, _ owner: WorkspaceIdentity? = nil) throws -> Work
         #expect(try check(blue, owner).identity == owner)
         let files = FileManager.default
         let spare = directory.appending(path: "spare")
-        try files.moveItem(at: blue, to: spare)
-        try files.moveItem(at: red, to: blue)
-        try files.moveItem(at: spare, to: red)
+        let workspace = try Workspace.discover(from: blue)
+        let saved = try #require(owner.operation)
+        var swapped = false
+        let verifier = WorkspaceVerifier { command, arguments, location in
+            let result = try runCommand(command, arguments, in: location)
+            if arguments.contains("--at-op=\(saved)") {
+                // The saved name is correct, but both workspaces still share
+                // the same operation after a swap on disk.
+                try files.moveItem(at: blue, to: spare)
+                try files.moveItem(at: red, to: blue)
+                try files.moveItem(at: spare, to: red)
+                swapped = true
+            }
+            return result
+        }
+        #expect(throws: WorkspaceIdentityError.self) {
+            try verifier.verify(workspace, claims: [WorkspaceClaim(identity: owner, pending: false)])
+        }
+        #expect(swapped)
         #expect(throws: WorkspaceIdentityError.self) { try check(red, owner) }
         #expect(throws: WorkspaceIdentityError.self) { try check(blue, owner) }
     }

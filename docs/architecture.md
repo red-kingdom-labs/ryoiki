@@ -188,6 +188,8 @@ belongs to each owner before changing anything.
 [WorkspaceRegistry](../Sources/RyoikiCore/WorkspaceRegistry.swift) defaults
 to looking up an existing owner. Only startup should request registration.
 The caller must discover the workspace and validate its configuration first.
+Discovery records the physical root ID when available. The registry requires
+that ID to match the current root before it selects an owner.
 `ryoiki status` does neither registration nor lookup.
 
 The registry keeps `registry.sqlite3` and its lock files in the user's
@@ -199,9 +201,11 @@ verified path and name can change.
 A registration lock protects the following steps across processes.
 
 1. Verify the checkout and commit a pending claim to SQLite.
-2. Install the marker atomically without overwriting an existing file.
+2. Install the marker atomically through a verified metadata directory
+   handle without overwriting an existing file.
    The file contains `ryoiki-v1`, a space, the uppercase UUID and a newline.
-3. Verify the pairing again before activating the claim.
+3. Create the per-owner lock file and verify the pairing again before
+   activating the claim. Never recreate a missing lock for an active owner.
 
 If the process exits between steps, the pending claim blocks attachment
 even if the marker exists. Preserve the registry and metadata for inspection.

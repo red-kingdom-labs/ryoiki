@@ -44,7 +44,7 @@ package struct WorkspaceRegistry {
             return result.identity.id
         }
 
-        return try withLock("\(id.uuidString).lock", create: true) { _ in
+        return try withLock("\(id.uuidString).lock", create: false) { _ in
             try withStore(create: false) { store in
                 let claims = try store.claims()
                 let result = try verifier.verify(workspace, claims: claims)
@@ -65,7 +65,11 @@ package struct WorkspaceRegistry {
         _ store: WorkspaceStore, _ claims: [WorkspaceClaim],
     ) throws {
         try store.reserve(identity)
-        try Self.install(identity.id, at: marker)
+        try Self.install(identity, at: marker)
+        // Active owners must always have an existing lock. Recreating a lost
+        // lock could let another caller enter while the original is held.
+        let lock = directory.appending(path: "\(identity.id.uuidString).lock")
+        try Data().write(to: lock, options: .withoutOverwriting)
         // Only this invocation can attest to having installed this marker.
         let candidate = WorkspaceClaim(identity: identity, pending: false)
         let result = try verifier.verify(workspace, claims: claims + [candidate])
@@ -75,12 +79,34 @@ package struct WorkspaceRegistry {
         try store.save(identity, activating: true)
     }
 
-    static func install(_ id: UUID, at marker: URL) throws {
-        let temporary = marker.deletingLastPathComponent().appending(path: ".ryoiki-\(UUID())")
-        try WorkspaceLayout.markerData(id).write(to: temporary, options: .withoutOverwriting)
-        guard renamex_np(temporary.path, marker.path, UInt32(RENAME_EXCL)) == 0 else {
-            unlink(temporary.path)
-            throw WorkspaceIdentityError.refused("Cannot install marker \(marker.path) for \(id).")
+    /// Keep both writes relative to the same directory even if the checkout moves.
+    static func install(_ owner: WorkspaceIdentity, at marker: URL) throws {
+        let parent = marker.deletingLastPathComponent()
+        let directory = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard directory >= 0 else {
+            throw WorkspaceIdentityError.refused("Cannot open marker directory \(parent.path).")
+        }
+        defer { close(directory) }
+        guard try WorkspaceLayout.directoryID(parent, matching: directory) == owner.directories.metadata else {
+            throw WorkspaceIdentityError.refused("Marker directory changed for \(owner.description).")
+        }
+
+        let temporary = ".ryoiki-\(UUID())"
+        let descriptor = openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else {
+            throw WorkspaceIdentityError.refused("Cannot prepare marker for \(owner.description).")
+        }
+        do {
+            let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            try file.write(contentsOf: WorkspaceLayout.markerData(owner.id))
+            try file.close()
+            guard renameatx_np(directory, temporary, directory, marker.lastPathComponent, UInt32(RENAME_EXCL)) == 0
+            else {
+                throw WorkspaceIdentityError.refused("Cannot install marker \(marker.path) for \(owner.id).")
+            }
+        } catch {
+            unlinkat(directory, temporary, 0)
+            throw error
         }
     }
 

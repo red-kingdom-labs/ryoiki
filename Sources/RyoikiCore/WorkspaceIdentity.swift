@@ -68,6 +68,14 @@ struct WorkspaceVerifier {
         }
         let owner = try existingOwner(workspace, layout, marker, matches)
         let operation = try verifiedOperation(workspace, before, owner)
+        // A directory swap does not change the shared jj operation. Recheck
+        // local evidence after the last subprocess has returned.
+        if before != nil {
+            let current = try WorkspaceLayout(workspace, run: run)
+            guard current.directories == layout.directories, try current.readMarker() == marker else {
+                throw WorkspaceIdentityError.refused("Workspace changed during verification at \(root.path).")
+            }
+        }
         let identity = WorkspaceIdentity(
             id: owner?.id ?? UUID(), directories: layout.directories, path: root.path,
             name: workspace.jjName, operation: operation,

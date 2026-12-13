@@ -11,6 +11,15 @@ package struct Workspace: Equatable {
 
     package let root: URL
     package let provider: Provider
+    /// Discovery remains usable on volumes without durable IDs. Environment
+    /// operations require this evidence before they may trust the caller's root.
+    let discoveredRootID: String?
+
+    init(root: URL, provider: Provider) {
+        self.root = root
+        self.provider = provider
+        discoveredRootID = try? WorkspaceLayout.directoryID(root)
+    }
 
     package static func discover(from directory: URL) throws -> Workspace {
         try discover(from: directory, run: runCommand)

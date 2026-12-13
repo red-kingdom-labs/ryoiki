@@ -58,7 +58,9 @@ import Testing
         let marker = try #require(verification.newMarker)
         let original = Data("unknown\n".utf8)
         try original.write(to: marker)
-        #expect(throws: WorkspaceIdentityError.self) { try WorkspaceRegistry.install(UUID(), at: marker) }
+        #expect(throws: WorkspaceIdentityError.self) {
+            try WorkspaceRegistry.install(verification.identity, at: marker)
+        }
         #expect(try Data(contentsOf: marker) == original)
         let owner = verification.identity
         try registry.withStore(create: true) { store in
@@ -130,5 +132,56 @@ func `unavailable registries are never recreated`(_ damage: String) throws {
         try Data(contentsOf: extra.appending(path: checkout)).write(to: root.appending(path: checkout))
         #expect(try Workspace.discover(from: root) == workspace)
         #expect(throws: WorkspaceIdentityError.self) { try registry.withWorkspace(workspace) { $0 } }
+    }
+}
+
+@Test func `a missing owner lock cannot be recreated during an operation`() throws {
+    try withDirectory { directory in
+        let workspace = try Workspace.discover(from: gitFixture(directory))
+        let state = directory.appending(path: "state")
+        let registry = WorkspaceRegistry(directory: state)
+        try registry.withWorkspace(workspace, access: .registerIfNeeded) { id in
+            let lock = state.appending(path: "\(id.uuidString).lock")
+            try FileManager.default.removeItem(at: lock)
+            #expect(throws: WorkspaceIdentityError.self) {
+                try registry.withWorkspace(workspace, access: .registerIfNeeded) { $0 }
+            }
+            #expect(try !entryExists(lock.path))
+        }
+    }
+}
+
+@Test func `stale discovery must not select the replacement at the same path`() throws {
+    try withDirectory { directory in
+        let root = try gitFixture(directory)
+        let files = FileManager.default
+        let sibling = directory.appending(path: "another")
+        try files.createDirectory(at: sibling, withIntermediateDirectories: false)
+        let other = try gitFixture(sibling)
+        let registry = WorkspaceRegistry(directory: directory.appending(path: "state"))
+        let first = try Workspace.discover(from: root)
+        let second = try Workspace.discover(from: other)
+        let id = try registry.withWorkspace(second, access: .registerIfNeeded) { $0 }
+        try files.moveItem(at: root, to: directory.appending(path: "retired"))
+        try files.moveItem(at: other, to: root)
+        #expect(throws: WorkspaceIdentityError.self) { try registry.withWorkspace(first) { $0 } }
+        let current = try Workspace.discover(from: root)
+        #expect(try registry.withWorkspace(current) { $0 } == id)
+    }
+}
+
+@Test func `registration never installs its marker in a replacement directory`() throws {
+    try withDirectory { directory in
+        let root = try gitFixture(directory)
+        let workspace = try Workspace.discover(from: root)
+        let result = try WorkspaceVerifier().verify(workspace, claims: [])
+        let marker = try #require(result.newMarker)
+        let files = FileManager.default
+        try files.moveItem(at: root, to: directory.appending(path: "retired"))
+        _ = try gitFixture(directory)
+        #expect(throws: WorkspaceIdentityError.self) {
+            try WorkspaceRegistry.install(result.identity, at: marker)
+        }
+        #expect(try !entryExists(marker.path))
     }
 }

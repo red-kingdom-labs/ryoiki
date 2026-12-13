@@ -25,7 +25,7 @@ func `process death leaves an unusable pending claim`(_ installMarker: Bool) asy
         try WorkspaceRegistry(directory: state).withStore(create: true) { store in
             try store.reserve(result.identity)
             if installMarker, let marker = result.newMarker {
-                try WorkspaceRegistry.install(result.identity.id, at: marker)
+                try WorkspaceRegistry.install(result.identity, at: marker)
             }
             _exit(17)
         }

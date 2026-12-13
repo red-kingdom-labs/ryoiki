@@ -39,6 +39,9 @@ struct WorkspaceLayout {
             root: Self.directoryID(root), metadata: Self.directoryID(metadata),
             repository: Self.directoryID(repository), workingCopy: workingCopy,
         )
+        guard directories.root == workspace.discoveredRootID else {
+            throw WorkspaceIdentityError.refused("Checkout changed after discovery at \(root.path).")
+        }
         marker = metadata.appending(path: "ryoiki-id", directoryHint: .notDirectory)
     }
 
@@ -57,12 +60,18 @@ struct WorkspaceLayout {
         return id
     }
 
-    private static func directoryID(_ url: URL) throws -> String {
+    static func directoryID(_ url: URL, matching descriptor: Int32? = nil) throws -> String {
         var info = stat()
         guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
               let volume = try url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
         else {
             throw WorkspaceIdentityError.refused("Cannot identify directory \(url.path).")
+        }
+        if let descriptor {
+            var opened = stat()
+            guard fstat(descriptor, &opened) == 0, opened.st_dev == info.st_dev, opened.st_ino == info.st_ino else {
+                throw WorkspaceIdentityError.refused("Directory moved while opening \(url.path).")
+            }
         }
         return "\(volume):\(info.st_ino)"
     }
