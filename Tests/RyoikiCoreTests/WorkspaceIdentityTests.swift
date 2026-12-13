@@ -214,3 +214,27 @@ private func mark(_ root: URL, _ owner: WorkspaceIdentity? = nil) throws -> Work
         #expect(replaced)
     }
 }
+
+@Test func `restoring jj metadata during Git inspection invalidates the owner`() throws {
+    try withDirectory { directory in
+        let root = try jjFixture(directory)
+        let metadata = root.appending(path: ".jj")
+        let saved = directory.appending(path: "saved")
+        let files = FileManager.default
+        try files.moveItem(at: metadata, to: saved)
+        let owner = try mark(root)
+        let workspace = try Workspace.discover(from: root)
+        #expect(workspace.provider == .git)
+        let verifier = WorkspaceVerifier { command, arguments, location in
+            let result = try runCommand(command, arguments, in: location)
+            if arguments.starts(with: ["worktree", "list"]) {
+                try files.moveItem(at: saved, to: metadata)
+            }
+            return result
+        }
+        #expect(throws: WorkspaceIdentityError.self) {
+            try verifier.verify(workspace, claims: [WorkspaceClaim(identity: owner, pending: false)])
+        }
+        #expect(try Workspace.discover(from: root).provider == .jujutsu(name: "default"))
+    }
+}

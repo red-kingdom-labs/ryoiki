@@ -75,6 +75,10 @@ struct WorkspaceVerifier {
             guard current == layout, try current.readMarker() == marker else {
                 throw WorkspaceIdentityError.refused("Workspace changed during verification at \(root.path).")
             }
+        } else if try entryExists(root.appending(path: ".jj").path) {
+            // A checkout can become colocated during Git's layout queries
+            // without any change to its root or Git directory.
+            throw WorkspaceIdentityError.refused("Workspace provider changed at \(root.path).")
         }
         let identity = WorkspaceIdentity(
             id: owner?.id ?? UUID(), directories: layout.directories, path: root.path,
