@@ -250,6 +250,26 @@ confirm the printed ID belongs to this run with `container inspect <id>`
 before running `container delete --force <id>`. The test leaves the service
 and cached images in place.
 
+### Smoke test container preparation
+
+With the same prerequisites and a working Apple container builder, run
+the separate [preparation](docs/architecture.md#container-preparation) test.
+
+```sh
+RYOIKI_PREPARATION_SMOKE=1 swift test --filter 'apple container preparation smoke'
+```
+
+The test builds an Alpine image from a disposable Git checkout. It checks
+the stopped container, starts it, verifies edits in both directions at
+`/workspace` and reads a marker at `/data` after a restart. It prints the
+workspace UUID and checks ownership before removing the test container,
+named volume and local image tag. The builder and its cache can remain.
+
+If builder startup reports that Rosetta is unavailable, Apple's
+[builder configuration](https://github.com/apple/container/blob/1.7.1/docs/container-system-config.md)
+supports native builds with `rosetta = false` under `[build]`. The service
+reads its configuration at startup.
+
 ## Behind the name
 
 Ryoiki is a nod to Jujutsu (`jj`) by way of *Jujutsu Kaisen*. The Japanese

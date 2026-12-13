@@ -21,10 +21,14 @@ final class WorkspaceStore {
         if create {
             try initialize()
         }
-        try statement("PRAGMA user_version") { query in
-            guard sqlite3_step(query) == SQLITE_ROW, sqlite3_column_int(query, 0) == 1 else {
-                throw WorkspaceIdentityError.refused("Unsupported registry version at \(file.path).")
-            }
+        let version = try statement("PRAGMA user_version") { query in
+            guard sqlite3_step(query) == SQLITE_ROW else { throw failure() }
+            return sqlite3_column_int(query, 0)
+        }
+        switch version {
+        case 1: try migrateResources()
+        case 2: break
+        default: throw WorkspaceIdentityError.refused("Unsupported registry version at \(file.path).")
         }
     }
 
@@ -51,6 +55,77 @@ final class WorkspaceStore {
         COMMIT;
         """
         guard sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else { throw failure() }
+    }
+
+    /// Keep every claim, including pending registrations. Never repair a
+    /// conflicting table or publish a partially upgraded schema.
+    private func migrateResources() throws {
+        let sql = """
+        BEGIN IMMEDIATE;
+        CREATE TABLE resources (
+            owner TEXT PRIMARY KEY REFERENCES owners(id),
+            token TEXT UNIQUE NOT NULL,
+            source TEXT NOT NULL,
+            digest TEXT,
+            volume_path TEXT UNIQUE,
+            volume_created TEXT,
+            CHECK ((volume_path IS NULL) = (volume_created IS NULL)),
+            CHECK (volume_path IS NULL OR digest IS NOT NULL)
+        ) STRICT;
+        PRAGMA user_version = 2;
+        COMMIT;
+        """
+        guard sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else {
+            let error = failure()
+            sqlite3_exec(database, "ROLLBACK", nil, nil, nil)
+            throw error
+        }
+    }
+
+    func resources(for owner: UUID) throws -> EnvironmentResources? {
+        let sql = "SELECT token, source, digest, volume_path, volume_created FROM resources WHERE owner = ?"
+        return try statement(sql) { query in
+            try bind([owner.uuidString], to: query)
+            switch sqlite3_step(query) {
+            case SQLITE_DONE: return nil
+            case SQLITE_ROW:
+                let row = RegistryRow(query: query)
+                guard let token = try UUID(uuidString: row.text(0)) else {
+                    throw WorkspaceIdentityError.refused("Invalid resource token for \(owner).")
+                }
+                var record = try EnvironmentResources(owner: owner, token: token, source: row.text(1))
+                record.digest = try row.optional(2)
+                if let path = try row.optional(3) {
+                    record.volume = try VolumeIdentity(source: path, created: row.text(4))
+                }
+                return record
+            default: throw failure()
+            }
+        }
+    }
+
+    func reserve(_ resources: EnvironmentResources) throws {
+        try write("""
+        INSERT INTO resources (owner, token, source)
+        SELECT id, ?, ? FROM owners WHERE id = ? AND pending = 0
+        """, [resources.token.uuidString, resources.source, resources.owner.uuidString])
+    }
+
+    /// Commit each observation before the next runtime operation. A retry
+    /// must never overwrite a previously recorded image or data volume.
+    func recordImage(_ digest: String, for resources: EnvironmentResources) throws {
+        try write("UPDATE resources SET digest = ? WHERE owner = ? AND token = ? AND digest IS NULL", [
+            digest, resources.owner.uuidString, resources.token.uuidString,
+        ])
+    }
+
+    func recordVolume(_ volume: VolumeIdentity, for resources: EnvironmentResources) throws {
+        try write("""
+        UPDATE resources SET volume_path = ?, volume_created = ?
+        WHERE owner = ? AND token = ? AND volume_path IS NULL AND digest = ?
+        """, [
+            volume.source, volume.created, resources.owner.uuidString, resources.token.uuidString, resources.digest,
+        ])
     }
 
     func claims() throws -> [WorkspaceClaim] {
@@ -85,41 +160,36 @@ final class WorkspaceStore {
     }
 
     private static func claim(_ query: OpaquePointer) throws -> WorkspaceClaim {
+        let row = RegistryRow(query: query)
         let invalid = WorkspaceIdentityError.refused("Invalid workspace registry entry.")
-        func text(_ index: Int32) throws -> String {
-            guard let bytes = sqlite3_column_text(query, index) else { throw invalid }
-            let buffer = UnsafeBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(query, index)))
-            guard !buffer.isEmpty, !buffer.contains(0),
-                  let string = String(validating: buffer, as: UTF8.self) else { throw invalid }
-            return string
-        }
-        func optional(_ index: Int32) throws -> String? {
-            try sqlite3_column_type(query, index) == SQLITE_NULL ? nil : text(index)
-        }
-        let path = try text(5)
-        guard let id = try UUID(uuidString: text(0)), path.hasPrefix("/") else { throw invalid }
+        let path = try row.text(5)
+        guard let id = try UUID(uuidString: row.text(0)), path.hasPrefix("/") else { throw invalid }
         let directories = try WorkspaceDirectories(
-            root: text(1), metadata: text(2), repository: text(3), workingCopy: optional(4),
+            root: row.text(1), metadata: row.text(2), repository: row.text(3), workingCopy: row.optional(4),
         )
         let owner = try WorkspaceIdentity(
-            id: id, directories: directories, path: path, name: optional(6), operation: optional(7),
+            id: id, directories: directories, path: path, name: row.optional(6), operation: row.optional(7),
         )
         return WorkspaceClaim(identity: owner, pending: sqlite3_column_int(query, 8) != 0)
     }
 
     private func write(_ sql: String, _ values: [String?]) throws {
         try statement(sql) { query in
-            // SQLite must copy each Swift string before the call returns.
-            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-            for (index, value) in values.enumerated() {
-                guard value?.utf8.contains(0) != true else {
-                    throw WorkspaceIdentityError.refused("Invalid NUL in registry value.")
-                }
-                guard sqlite3_bind_text(query, Int32(index + 1), value, -1, transient) == SQLITE_OK else {
-                    throw failure()
-                }
-            }
+            try bind(values, to: query)
             guard sqlite3_step(query) == SQLITE_DONE, sqlite3_changes(database) == 1 else { throw failure() }
+        }
+    }
+
+    private func bind(_ values: [String?], to query: OpaquePointer) throws {
+        // SQLite must copy each Swift string before the call returns.
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (index, value) in values.enumerated() {
+            guard value?.utf8.contains(0) != true else {
+                throw WorkspaceIdentityError.refused("Invalid NUL in registry value.")
+            }
+            guard sqlite3_bind_text(query, Int32(index + 1), value, -1, transient) == SQLITE_OK else {
+                throw failure()
+            }
         }
     }
 
@@ -132,5 +202,23 @@ final class WorkspaceStore {
 
     private func failure() -> WorkspaceIdentityError {
         .refused("Registry error. \(String(cString: sqlite3_errmsg(database)))")
+    }
+}
+
+private struct RegistryRow {
+    let query: OpaquePointer
+
+    func text(_ index: Int32) throws -> String {
+        let invalid = WorkspaceIdentityError.refused("Invalid workspace registry entry.")
+
+        guard let bytes = sqlite3_column_text(query, index) else { throw invalid }
+        let buffer = UnsafeBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(query, index)))
+        guard !buffer.isEmpty, !buffer.contains(0),
+              let string = String(validating: buffer, as: UTF8.self) else { throw invalid }
+        return string
+    }
+
+    func optional(_ index: Int32) throws -> String? {
+        try sqlite3_column_type(query, index) == SQLITE_NULL ? nil : text(index)
     }
 }

@@ -60,6 +60,17 @@ package struct WorkspaceRegistry {
         }
     }
 
+    /// A checkout rooted at the home directory could otherwise expose the
+    /// registry to both the build context and the read-write guest mount.
+    func verifySource(_ root: URL) throws {
+        guard let state = directory.physicalDirectory,
+              !state.pathComponents.starts(with: root.pathComponents),
+              !root.pathComponents.starts(with: state.pathComponents)
+        else {
+            throw WorkspaceIdentityError.refused("Source at \(root.path) overlaps the private registry.")
+        }
+    }
+
     private func register(
         _ identity: WorkspaceIdentity, _ workspace: Workspace, _ marker: URL,
         _ store: WorkspaceStore, _ claims: [WorkspaceClaim],
