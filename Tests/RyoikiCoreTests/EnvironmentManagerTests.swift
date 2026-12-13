@@ -1,8 +1,10 @@
 // Copyright 2026 Duncan Hill
 // SPDX-License-Identifier: Apache-2.0
 
+import Darwin
 import Foundation
 @testable import RyoikiCore
+import Synchronization
 import Testing
 
 @Test func `racing up calls start once and subsequent calls resume the same container`() throws {
@@ -33,6 +35,42 @@ import Testing
     }
 }
 
+/// Probe the owner's file through an independent descriptor while the
+/// runtime is inspecting the guest. Only lock contention counts as success.
+private func expectLocked(_ file: URL) throws {
+    let descriptor = open(file.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+    try #require(descriptor >= 0)
+    defer { close(descriptor) }
+    let result = flock(descriptor, LOCK_EX | LOCK_NB)
+    let code = errno
+    #expect(result == -1 && code == EWOULDBLOCK)
+}
+
+@Test func `start and stop retain the owner lock through final inspection`() throws {
+    try withDirectory { directory in
+        let fixture = try PreparationFixture(directory)
+        try fixture.prepare()
+        let owner = try fixture.registry.withWorkspace(fixture.workspace) { $0 }
+        let lock = directory.appending(path: "state/\(owner.uuidString).lock")
+        let observed = Mutex<[ContainerState]>([])
+        fixture.runtime.storage.withLock { state in
+            state.onInspection = { status in
+                try expectLocked(lock)
+                observed.withLock { $0.append(status) }
+            }
+        }
+
+        let root = fixture.workspace.root
+        #expect(try fixture.manager.up(from: root) == .started(root))
+        #expect(observed.withLock { $0.last } == .running)
+        #expect(try fixture.manager.stop(from: root) == .stopped(root))
+        #expect(observed.withLock { $0.last } == .stopped)
+        // Both commands must also release the lock for the next caller.
+        let current = try fixture.registry.withWorkspace(fixture.workspace) { $0 }
+        #expect(current == owner)
+    }
+}
+
 @Test func `a stop waits for start while a sibling at the same revision makes progress`() throws {
     try withDirectory { directory in
         let fixture = try PreparationFixture(directory)
@@ -42,46 +80,35 @@ import Testing
         for file in ["ryoiki.toml", "dev"] {
             try FileManager.default.copyItem(at: root.appending(path: file), to: sibling.appending(path: file))
         }
-        let runtime = fixture.runtime
-        let started = DispatchSemaphore(value: 0)
-        let resume = DispatchSemaphore(value: 0)
-        runtime.storage.withLock { state in
-            state.beforeStart = {
-                started.signal()
-                try #require(resume.wait(timeout: .now() + 15) == .success)
-            }
-        }
-        let group = DispatchGroup()
-        DispatchQueue.global().async(group: group) {
-            do {
-                let registry = WorkspaceRegistry(directory: directory.appending(path: "state"))
-                let manager = EnvironmentManager(registry: registry, runtime: runtime)
-                #expect(try manager.up(from: root) == .started(root))
-            } catch { Issue.record(error) }
-        }
-        defer {
-            resume.signal()
-            group.wait()
-        }
-        try #require(started.wait(timeout: .now() + 15) == .success)
-        DispatchQueue.global().async(group: group) {
-            do {
-                let registry = WorkspaceRegistry(directory: directory.appending(path: "state"))
-                let manager = EnvironmentManager(registry: registry, runtime: runtime)
-                #expect(try manager.stop(from: root) == .stopped(root))
-            } catch { Issue.record(error) }
-        }
         let other = FakeRuntime()
         other.storage.withLock {
             $0.fileID = "sibling"
             $0.backingPath = "/volumes/sibling.img"
         }
-        let manager = EnvironmentManager(registry: fixture.registry, runtime: other)
-        #expect(try manager.up(from: sibling) == .started(sibling))
-        #expect(other.snapshot.spec?.id != runtime.snapshot.spec?.id)
-        resume.signal()
+        let group = DispatchGroup()
+        let storage = directory.appending(path: "state")
+        fixture.runtime.storage.withLock { state in
+            state.beforeStart = { runtime in
+                // The first start is in progress. No deadlines or assumptions
+                // about how quickly a runner can reach this point are needed.
+                DispatchQueue.global().async(group: group) {
+                    do {
+                        let registry = WorkspaceRegistry(directory: storage)
+                        let manager = EnvironmentManager(registry: registry, runtime: runtime)
+                        #expect(try manager.stop(from: root) == .stopped(root))
+                    } catch { Issue.record(error) }
+                }
+                let registry = WorkspaceRegistry(directory: storage)
+                let manager = EnvironmentManager(registry: registry, runtime: other)
+                let outcome = try manager.up(from: sibling)
+                #expect(outcome == .started(sibling))
+                #expect(other.snapshot.spec?.id != runtime.snapshot.spec?.id)
+            }
+        }
+        let result = Result { try fixture.manager.up(from: root) }
         group.wait()
-        #expect(runtime.snapshot.mutations == ["build", "volume", "create", "start", "stop"])
+        #expect(try result.get() == .started(root))
+        #expect(fixture.runtime.snapshot.mutations == ["build", "volume", "create", "start", "stop"])
         #expect(other.snapshot.status == .running)
     }
 }
@@ -164,7 +191,7 @@ func `ambiguous ownership or failed inspection blocks both commands`(fault: Stri
         let fixture = try PreparationFixture(directory)
         let root = fixture.workspace.root
         fixture.runtime.storage.withLock { state in
-            state.beforeStart = {
+            state.beforeStart = { _ in
                 try FileManager.default.removeItem(at: root.appending(path: ".git/ryoiki-id"))
             }
         }

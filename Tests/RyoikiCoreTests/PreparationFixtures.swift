@@ -9,7 +9,8 @@ final class FakeRuntime: LifecycleRuntime, Sendable {
     struct Storage: Sendable {
         var mutations: [String] = []
         var fault: String?
-        var beforeStart: (@Sendable () throws -> Void)?
+        var beforeStart: (@Sendable (FakeRuntime) throws -> Void)?
+        var onInspection: (@Sendable (ContainerState) throws -> Void)?
         var context: String?
         var file: String?
         var image: Labeled<String>?
@@ -50,6 +51,7 @@ final class FakeRuntime: LifecycleRuntime, Sendable {
         let state = snapshot
         try state.check("container")
         guard let spec = state.spec else { return nil }
+        try state.onInspection?(state.status)
         return ObservedContainer(state: state.status, spec: spec, digest: state.digest, backingPath: state.backingPath)
     }
 
@@ -93,7 +95,7 @@ final class FakeRuntime: LifecycleRuntime, Sendable {
     }
 
     func start(_ id: String) throws {
-        try snapshot.beforeStart?()
+        try snapshot.beforeStart?(self)
         try transition(id, "start", to: .running)
     }
 
