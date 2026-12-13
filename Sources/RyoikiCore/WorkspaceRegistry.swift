@@ -138,14 +138,8 @@ package struct WorkspaceRegistry {
     ) throws -> Result {
         let file = directory.appending(path: name)
         let flags = O_RDWR | O_EXLOCK | O_CLOEXEC | O_NOFOLLOW
-        var descriptor: Int32 = -1
-        if create {
-            descriptor = open(file.path, flags | O_CREAT | O_EXCL, 0o600)
-        }
-        let firstUse = descriptor >= 0
-        if !create || (!firstUse && errno == EEXIST) {
-            descriptor = open(file.path, flags)
-        }
+        let initial = try create ? publishLockedFile(at: file, flags: flags) : nil
+        let descriptor = initial ?? open(file.path, flags)
         guard descriptor >= 0 else {
             throw WorkspaceIdentityError.refused("Cannot lock \(file.path). \(String(cString: strerror(errno)))")
         }
@@ -156,6 +150,26 @@ package struct WorkspaceRegistry {
         else {
             throw WorkspaceIdentityError.refused("Invalid lock file \(file.path).")
         }
-        return try body(firstUse)
+        return try body(initial != nil)
+    }
+
+    /// Publish a lock we already hold. Otherwise a competing opener could
+    /// acquire the new file before its creator initializes the registry.
+    private func publishLockedFile(at file: URL, flags: Int32) throws -> Int32? {
+        let temporary = directory.appending(path: ".lock-\(UUID())")
+        let descriptor = open(temporary.path, flags | O_CREAT | O_EXCL, 0o600)
+        guard descriptor >= 0 else {
+            throw WorkspaceIdentityError.refused("Cannot prepare lock \(file.path).")
+        }
+        if renamex_np(temporary.path, file.path, UInt32(RENAME_EXCL)) == 0 {
+            return descriptor
+        }
+        let error = errno
+        close(descriptor)
+        unlink(temporary.path)
+        guard error == EEXIST else {
+            throw WorkspaceIdentityError.refused("Cannot install lock \(file.path).")
+        }
+        return nil
     }
 }

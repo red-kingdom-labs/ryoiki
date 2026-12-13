@@ -72,7 +72,7 @@ struct WorkspaceVerifier {
         // local evidence after the last subprocess has returned.
         if before != nil {
             let current = try WorkspaceLayout(workspace, run: run)
-            guard current.directories == layout.directories, try current.readMarker() == marker else {
+            guard current == layout, try current.readMarker() == marker else {
                 throw WorkspaceIdentityError.refused("Workspace changed during verification at \(root.path).")
             }
         }

@@ -184,3 +184,33 @@ private func mark(_ root: URL, _ owner: WorkspaceIdentity? = nil) throws -> Work
         #expect(throws: WorkspaceIdentityError.self) { try check(root, owner) }
     }
 }
+
+@Test func `replacing only checkout bytes during jj verification must fail`() throws {
+    try withDirectory { directory in
+        let root = try jjFixture(directory)
+        let other = directory.appending(path: "other")
+        try fixtureCommand(root, "jj", "workspace", "add", other.path)
+        let owner = try mark(root)
+        let saved = try #require(owner.operation)
+        try fixtureCommand(other, "jj", "edit", "default@")
+        let workspace = try Workspace.discover(from: root)
+        let checkout = ".jj/working_copy/checkout"
+        var replaced = false
+        let verifier = WorkspaceVerifier { command, arguments, location in
+            let result = try runCommand(command, arguments, in: location)
+            if arguments.contains("--at-op=\(saved)") {
+                let bytes = try Data(contentsOf: other.appending(path: checkout))
+                let file = try FileHandle(forWritingTo: root.appending(path: checkout))
+                defer { try? file.close() }
+                try file.truncate(atOffset: 0)
+                try file.write(contentsOf: bytes)
+                replaced = true
+            }
+            return result
+        }
+        #expect(throws: WorkspaceIdentityError.self) {
+            try verifier.verify(workspace, claims: [WorkspaceClaim(identity: owner, pending: false)])
+        }
+        #expect(replaced)
+    }
+}

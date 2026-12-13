@@ -146,7 +146,8 @@ root and name agree with discovery, save the full jj operation ID in the
 host record. If a later lookup finds several candidates, use the existing
 pairing to query jj from this directory at that saved operation. Require
 exactly one name matching both the host record and current discovery.
-If the current operation changes during verification, stop.
+Stop if the current operation or the local `checkout` contents change during
+verification. Compare those bytes only within one verification.
 
 This checks which name jj associates with the local working copy. The UUID
 and directory IDs still have to match. On first use with a shared target,
@@ -198,7 +199,13 @@ reserves each UUID, root, private metadata directory and jj working-copy
 directory for one owner. Several owners can share a repository. The last
 verified path and name can change.
 
-A registration lock protects the following steps across processes.
+Keep the registry and lock files in place while Ryoiki is running. Before
+restoring from a backup, stop all callers. Replacing a held lock file breaks
+coordination because the lock stays with the original file.
+
+The first process installs the registration lock while holding it, so
+others wait for database initialization. Registration then proceeds under
+that lock.
 
 1. Verify the checkout and commit a pending claim to SQLite.
 2. Install the marker atomically through a verified metadata directory

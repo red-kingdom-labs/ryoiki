@@ -16,9 +16,11 @@ func entryExists(_ path: String) throws -> Bool {
     throw WorkspaceIdentityError.refused("Cannot inspect \(path). \(String(cString: strerror(errno)))")
 }
 
-struct WorkspaceLayout {
+struct WorkspaceLayout: Equatable {
     let directories: WorkspaceDirectories
     let marker: URL
+    /// Transient evidence for one verification. Never use this as a durable ID.
+    private let checkout: Data?
 
     init(_ workspace: Workspace, run: CommandRunner) throws {
         let root = workspace.root
@@ -29,10 +31,13 @@ struct WorkspaceLayout {
         case .jujutsu:
             metadata = root.appending(path: ".jj", directoryHint: .isDirectory)
             repository = try Self.jjRepository(metadata)
-            workingCopy = try Self.directoryID(metadata.appending(path: "working_copy"))
+            let local = metadata.appending(path: "working_copy")
+            workingCopy = try Self.directoryID(local)
+            checkout = try Self.readBytes(local.appending(path: "checkout"))
         case .git:
             (metadata, repository) = try Self.gitDirectories(root, run: run)
             workingCopy = nil
+            checkout = nil
         }
 
         directories = try WorkspaceDirectories(
@@ -76,7 +81,7 @@ struct WorkspaceLayout {
         return "\(volume):\(info.st_ino)"
     }
 
-    private static func readFile(_ url: URL) throws -> String {
+    private static func readBytes(_ url: URL) throws -> Data {
         let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { throw WorkspaceIdentityError.refused("Cannot open \(url.path).") }
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
@@ -84,9 +89,16 @@ struct WorkspaceLayout {
         var info = stat()
         guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
               info.st_size > 0, info.st_size <= 16384,
-              let bytes = try file.read(upToCount: 16385), bytes.count == info.st_size,
-              !bytes.contains(0), let text = String(bytes: bytes, encoding: .utf8)
+              let bytes = try file.read(upToCount: 16385), bytes.count == info.st_size
         else {
+            throw WorkspaceIdentityError.refused("Invalid metadata file \(url.path).")
+        }
+        return bytes
+    }
+
+    private static func readFile(_ url: URL) throws -> String {
+        let bytes = try readBytes(url)
+        guard !bytes.contains(0), let text = String(bytes: bytes, encoding: .utf8) else {
             throw WorkspaceIdentityError.refused("Invalid metadata file \(url.path).")
         }
         return text
