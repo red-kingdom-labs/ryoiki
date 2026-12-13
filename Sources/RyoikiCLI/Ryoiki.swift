@@ -10,6 +10,6 @@ struct Ryoiki: ParsableCommand {
         abstract: "Isolated development environments for jj workspaces and Git worktrees on macOS.",
         discussion: "Container lifecycle commands require a trusted workspace with a root ryoiki.toml.",
         version: "0.1.0-dev",
-        subcommands: [Status.self, UpCommand.self, StopCommand.self],
+        subcommands: [Status.self, UpCommand.self, StopCommand.self, ExecCommand.self],
     )
 }

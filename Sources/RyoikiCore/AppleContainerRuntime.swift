@@ -1,6 +1,7 @@
 // Copyright 2026 Duncan Hill
 // SPDX-License-Identifier: Apache-2.0
 
+import Darwin
 import Foundation
 
 package struct AppleContainerRuntime: ContainerRuntime {
@@ -116,10 +117,27 @@ package struct AppleContainerRuntime: ContainerRuntime {
     }
 
     package func exec(_ command: [String], in id: String, streams: ProcessStreams) throws -> ProcessTermination {
+        try invoke(execArguments(command, in: id), id: id, streams: streams).termination
+    }
+
+    /// Replace the CLI in place. The same PID and standard descriptors continue
+    /// into container exec. The workspace's O_CLOEXEC lock closes at handoff.
+    func replaceWithExec(_ command: [String], in id: String) throws -> Never {
+        let arguments = try execArguments(command, in: id)
+        try validateInvocation(arguments, id: id)
+        do {
+            let executable = try containerExecutable()
+            try replaceProcess(executable, arguments: arguments)
+        } catch {
+            throw ContainerRuntimeError.unavailable(error.localizedDescription)
+        }
+    }
+
+    private func execArguments(_ command: [String], in id: String) throws -> [String] {
         guard let executable = command.first, !executable.isEmpty else {
             throw ContainerRuntimeError.invalidRequest("Expected a command to execute.")
         }
-        return try invoke(["exec", "--interactive", id] + command, id: id, streams: streams).termination
+        return ["exec", "--interactive", id] + command
     }
 
     package func stop(_ id: String) throws {
@@ -140,10 +158,14 @@ package struct AppleContainerRuntime: ContainerRuntime {
         return result
     }
 
-    private func invoke(_ arguments: [String], id: String, streams: ProcessStreams?) throws -> ProcessResult {
+    private func validateInvocation(_ arguments: [String], id: String) throws {
         guard Self.validID(id), !arguments.contains(where: { $0.utf8.contains(0) }) else {
             throw ContainerRuntimeError.invalidRequest("Invalid container ID or NUL in arguments.")
         }
+    }
+
+    private func invoke(_ arguments: [String], id: String, streams: ProcessStreams?) throws -> ProcessResult {
+        try validateInvocation(arguments, id: id)
         do {
             return try run(arguments, streams)
         } catch {
@@ -180,7 +202,7 @@ extension ProcessResult {
 }
 
 /// Launch directly so a missing CLI is distinct from a guest command exiting 127.
-func runContainer(_ arguments: [String], streams: ProcessStreams? = nil) throws -> ProcessResult {
+private func containerExecutable() throws -> URL {
     let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
     let executable = path.split(separator: ":").lazy.map {
         URL(filePath: String($0)).appending(path: "container")
@@ -188,9 +210,26 @@ func runContainer(_ arguments: [String], streams: ProcessStreams? = nil) throws 
     guard let executable else {
         throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "No executable 'container' on PATH."])
     }
+    return executable
+}
 
+func runContainer(_ arguments: [String], streams: ProcessStreams? = nil) throws -> ProcessResult {
     let process = Process()
-    process.executableURL = executable
+    process.executableURL = try containerExecutable()
     process.arguments = arguments
     return try runProcess(process, streams: streams)
+}
+
+/// execv takes a null-terminated array of stable C strings. It returns
+/// only on failure and never tries to interpret the command as a shell script.
+private func replaceProcess(_ executable: URL, arguments: [String]) throws -> Never {
+    var argv: [UnsafeMutablePointer<CChar>?] = []
+    defer { argv.forEach { free($0) } }
+    for argument in [executable.path] + arguments {
+        guard let copy = strdup(argument) else { throw POSIXError(.ENOMEM) }
+        argv.append(copy)
+    }
+    argv.append(nil)
+    execv(executable.path, &argv)
+    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
 }

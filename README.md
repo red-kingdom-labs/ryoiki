@@ -7,8 +7,9 @@ without competing for ports or interfering with each other’s services and data
 
 > [!NOTE]
 > Ryoiki is in early development. Use `ryoiki status` to identify the working
-> copy and `ryoiki up` and `ryoiki stop` to manage its container. Project
-> commands, hooks, service startup and readiness checks are still planned.
+> copy, `ryoiki up` and `ryoiki stop` to manage its container, and `ryoiki exec --`
+> to run commands inside it. Named tasks, hooks, service startup and
+> readiness checks are still planned.
 
 ## Identify the current workspace
 
@@ -109,6 +110,38 @@ Both commands print one outcome to stdout and exit 0 on success. Usage
 errors exit 64. Operational failures exit 1 with a diagnostic on stderr.
 If ownership, mounts or stored data cannot be verified, Ryoiki stops the
 operation and preserves the resources. See [startup and recovery](docs/architecture.md#startup-and-recovery).
+
+## Run a command in the container
+
+Use `ryoiki exec -- <command> [<args> ...]` from the working copy or any
+subdirectory. Commands start at `/workspace`, the mounted project root.
+For example, with the Alpine image above, try these commands.
+
+```sh
+ryoiki up
+ryoiki exec -- pwd
+printf 'hello\n' | ryoiki exec -- cat
+ryoiki exec -- printf '%s\n' 'two words' '$HOME' '--help'
+ryoiki exec -- sh -c 'echo "$HOME"'
+ryoiki stop
+```
+
+The first `--` is required. Ryoiki passes each following argument literally.
+Quote values for your host shell. In the example, `printf` receives a literal
+`$HOME` and `sh -c` expands it inside the guest. Standard input, output and
+error stay separate. Ryoiki adds no output and allocates no terminal.
+
+Both the root `ryoiki.toml` and a verified running container are required.
+If the environment is missing or stopped, run `ryoiki up` first. Valid edits
+to the requested CPU or memory limits still let you run a command in the
+existing container. Multiple commands can run at once. A concurrent
+`ryoiki stop` can interrupt a command or prevent it from starting.
+
+Invalid usage exits 64. A failed lookup or launch exits 1 with a diagnostic
+on stderr. After launch you get the exit status and diagnostics from
+`container exec`, including nonzero command results. Apple’s CLI forwards
+interrupt and termination signals to the attached guest process. See
+[command execution](docs/architecture.md#command-execution) for details.
 
 <a id="proposed-project-configuration"></a>
 
@@ -214,8 +247,8 @@ succeeds and preserve that record when rebuilding with the same data.
 ### Tasks
 
 Tasks will run on demand inside the current workspace’s container. In the
-Phoenix example, `ryoiki run test` will run `mix test`. The planned
-`ryoiki exec --` command will handle one-off commands outside `[tasks]`.
+Phoenix example, `ryoiki run test` will run `mix test`. You can already
+run `ryoiki exec -- mix test` in a running container with Mix installed.
 
 ## Developing Ryoiki
 
@@ -305,10 +338,12 @@ mise run build
 RYOIKI_LIFECYCLE_CLI="$(swift build --show-bin-path)/ryoiki" swift test --filter 'apple container lifecycle smoke'
 ```
 
-The test checks independent source edits, data and simultaneous listeners
-on guest port `8080`. It repeats `up` and `stop`, resumes after an external
-stop and checks that the sibling listener stays available. It uses the
-runtime adapter to probe each guest and checks ownership before cleanup.
+The test uses `ryoiki exec --` to check independent source edits, data and
+simultaneous listeners on guest port `8080`. It checks literal arguments,
+binary streams, exit status and guest handling of `SIGINT` and `SIGTERM`.
+It runs overlapping commands, stops one workspace during a command, resumes
+after normal and external stops, and checks that the sibling listener stays
+available. It verifies ownership before cleanup.
 
 ## Behind the name
 

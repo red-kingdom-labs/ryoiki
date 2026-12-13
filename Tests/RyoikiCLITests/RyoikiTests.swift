@@ -44,3 +44,23 @@ import Testing
         #expect(throws: (any Error).self) { try Ryoiki.parseAsRoot([command, "--force"]) }
     }
 }
+
+@Test func `exec captures everything after the first separator`() throws {
+    for executable in ["tool", "--help", "--version", "--", "-i"] {
+        let arguments = [executable, "a b", "", "--", "-x", "--help", "a\nb", "$HOME", "*", "💡"]
+        let parsed = try Ryoiki.parseAsRoot(["exec", "--"] + arguments)
+        let command = try #require(parsed as? ExecCommand)
+        #expect(command.command == arguments)
+    }
+}
+
+@Test func `exec requires a separator and a nonempty executable`() {
+    for arguments in [[], ["tool"], ["--"], ["--", ""], ["--", "", "arg"], ["extra", "--", "tool"]] {
+        do {
+            _ = try Ryoiki.parseAsRoot(["exec"] + arguments)
+            Issue.record("Unexpectedly accepted \(arguments)")
+        } catch {
+            #expect(Ryoiki.exitCode(for: error).rawValue == 64)
+        }
+    }
+}

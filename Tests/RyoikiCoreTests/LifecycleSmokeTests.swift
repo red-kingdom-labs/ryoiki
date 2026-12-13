@@ -22,37 +22,40 @@ func `apple container lifecycle smoke`() throws {
 
         let cli = try SmokeCLI(binary: binary)
         defer { cli.cleanUp() }
+        try cli.expectUnavailable(in: first, reason: "No environment registered")
         try cli.run("stop", first, "No container")
         try cli.run("up", first, "Container running")
         try cli.run("up", second, "Container running")
         let left = try cli.runningID(first)
         let right = try cli.runningID(second)
         try #require(left != right)
-        try cli.writeAndServe("left", in: left)
-        try cli.writeAndServe("right", in: right)
+        try cli.checkExec(in: first)
+        try cli.writeAndServe("left", in: first)
+        try cli.writeAndServe("right", in: second)
         try cli.run("up", first, "Container already running")
-        try cli.check("left", in: left, root: first)
-        try cli.check("right", in: right, root: second)
+        try cli.check("left", in: first)
+        try cli.check("right", in: second)
 
-        try cli.run("stop", first, "Container stopped")
+        try cli.stopDuringExec(in: first)
         try cli.run("stop", first, "Container already stopped")
-        try cli.check("right", in: right, root: second)
+        try cli.check("right", in: second)
         try cli.run("up", first, "Container running")
         try #require(try cli.runningID(first) == left)
-        try cli.check("left", in: left, root: first, resume: true)
+        try cli.check("left", in: first, resume: true)
 
         try cli.runtime.stop(left)
-        try cli.check("right", in: right, root: second)
+        try cli.expectUnavailable(in: first, reason: "Container stopped")
+        try cli.check("right", in: second)
         try cli.run("up", first, "Container running")
         try #require(try cli.runningID(first) == left)
-        try cli.check("left", in: left, root: first, resume: true)
+        try cli.check("left", in: first, resume: true)
         try cli.run("stop", first, "Container stopped")
-        try cli.check("right", in: right, root: second)
+        try cli.check("right", in: second)
         try cli.run("stop", second, "Container stopped")
     }
 }
 
-private struct SmokeCLI {
+struct SmokeCLI {
     let binary: URL
     let home: URL
     let registry: WorkspaceRegistry
@@ -67,16 +70,20 @@ private struct SmokeCLI {
         registry = WorkspaceRegistry(directory: support.appending(path: "Ryoiki"))
     }
 
-    func run(_ command: String, _ root: URL, _ outcome: String) throws {
+    func process(_ arguments: [String], in root: URL) -> Process {
         let process = Process()
         process.executableURL = binary
-        process.arguments = [command]
+        process.arguments = arguments
         process.currentDirectoryURL = root.appending(path: "dev")
         var settings = ProcessInfo.processInfo.environment
         settings["CFFIXED_USER_HOME"] = home.path
         settings["HOME"] = home.path
         process.environment = settings
-        let result = try runProcess(process)
+        return process
+    }
+
+    func run(_ command: String, _ root: URL, _ outcome: String) throws {
+        let result = try runProcess(process([command], in: root))
         try #require(result.termination == .exit(0), "\(result.diagnostic)")
         #expect(result.stderr.isEmpty)
         #expect(String(data: result.stdout, encoding: .utf8) == "\(outcome) for \(root.path)\n")
@@ -103,28 +110,28 @@ private struct SmokeCLI {
         """
     }
 
-    func writeAndServe(_ value: String, in id: String) throws {
+    func writeAndServe(_ value: String, in root: URL) throws {
         try guest("""
         printf %s "$1" > /workspace/edit
         printf %s "$1" > /data/value
         \(listener)
-        """, value, id)
+        """, value, root)
     }
 
-    func check(_ value: String, in id: String, root: URL, resume: Bool = false) throws {
+    func check(_ value: String, in root: URL, resume: Bool = false) throws {
         #expect(try String(contentsOf: root.appending(path: "edit"), encoding: .utf8) == value)
         try guest("""
         test "$(cat /workspace/edit)" = "$1"
         test "$(cat /data/value)" = "$1"
         \(resume ? listener : "")
         test "$(nc -w 3 127.0.0.1 8080)" = "$1"
-        """, value, id)
+        """, value, root)
     }
 
-    private func guest(_ script: String, _ value: String, _ id: String) throws {
-        let command = ["sh", "-ec", script, "probe", value]
-        let result = try runtime.exec(command, in: id, streams: .init(stdin: .nullDevice))
-        try #require(result == .exit(0))
+    private func guest(_ script: String, _ value: String, _ root: URL) throws {
+        let command = ["exec", "--", "sh", "-ec", script, "probe", value]
+        let result = try runProcess(process(command, in: root))
+        try #require(result.termination == .exit(0), "\(result.diagnostic)")
     }
 
     func cleanUp() {

@@ -13,7 +13,8 @@ same service ports without sharing a database.
 > running commands. The [registry](../Sources/RyoikiCore/WorkspaceRegistry.swift)
 > verifies workspace identity. [`up` and `stop`](../Sources/RyoikiCLI/Lifecycle.swift)
 > use the [environment manager](../Sources/RyoikiCore/EnvironmentManager.swift)
-> to control the workspace container. Service management is planned.
+> to control the workspace container. [`exec`](#command-execution) runs a
+> command inside it. Service management is planned.
 
 ## One environment per workspace
 
@@ -277,7 +278,7 @@ Starting services and running hooks remain separate lifecycle steps.
 
 ## Startup and recovery
 
-Both commands discover the nearest working copy and require its valid root
+`up` and `stop` discover the nearest working copy and require its valid root
 configuration. They use the workspace lock through the final inspection.
 The registry lock and database transactions never span container commands.
 
@@ -298,7 +299,36 @@ The next invocation checks live state before deciding what to do. These
 checks serialize Ryoiki commands for one owner. An external tool can still
 change the container between inspection and action.
 
-### Planned service lifecycle
+## Command execution
+
+[`ryoiki exec --`](../Sources/RyoikiCLI/Exec.swift) captures the arguments
+after the first separator. The environment manager discovers the workspace,
+validates the root configuration and looks up an existing owner. Under the
+owner lock it verifies the running container and its recorded resources,
+then checks the configuration again. Like `stop`, it accepts valid edits to
+requested resource limits. It never provisions or starts a container.
+
+The [Apple adapter](../Sources/RyoikiCore/AppleContainerRuntime.swift) builds
+one argument array for both attached execution and process replacement.
+It uses `container exec --interactive` with the verified container ID and
+literal arguments. This keeps stdin open and uses the guest working
+directory `/workspace`. No implicit shell, TTY or host path translation
+is involved.
+
+For the public command, `execv` replaces Ryoiki with the resolved Apple CLI.
+The caller keeps the same PID and standard descriptors. A successful
+handoff closes the owner lock via `O_CLOEXEC`. A failed launch unwinds
+normally and releases the lock. Concurrent commands can proceed while
+the guest process runs. Shutdown can race attachment or interrupt a command.
+Ryoiki never retries because the command might have already taken effect.
+
+Apple’s [non-TTY signal handling](https://github.com/apple/container/blob/1.7.1/Sources/Services/ContainerAPIService/Client/ProcessIO.swift#L158-L214)
+targets the attached guest process. The live test sends `SIGINT` and
+`SIGTERM` to the host PID after the guest signals readiness. It verifies
+the guest trap's marker and chosen exit code separately. The CLI's own
+exit status or signal alone cannot prove delivery to a guest process.
+
+## Planned service lifecycle
 
 Today `up` confirms only that the container is running. The
 [Phoenix configuration in the README][example] illustrates the planned
@@ -325,12 +355,10 @@ Run `before_stop` while services are available for graceful shutdown.
 `before_destroy` runs before permanent removal. Stopping an environment
 preserves its data.
 
-Hooks and tasks execute inside the container. Hooks run automatically at
-lifecycle transitions. Users invoke named tasks with `ryoiki run` and one-off
-commands with `ryoiki exec --`. Ryoiki forwards arguments, standard streams,
-signals, and exit status so agents and shell scripts can use the result
-directly. Projects can delegate tasks to tools such as `mise` inside the
-container without requiring every project to use the same tool manager.
+Hooks and tasks will execute inside the container. Hooks will run
+automatically at lifecycle transitions. Users will invoke named tasks with
+`ryoiki run`. Projects can delegate tasks to tools such as `mise` inside
+the container without requiring every project to use the same tool manager.
 
 ## Reproducing the identity checks
 
