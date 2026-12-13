@@ -57,7 +57,7 @@ struct WorkspaceVerifier {
     func verify(_ workspace: Workspace, claims: [WorkspaceClaim]) throws -> WorkspaceVerification {
         let root = workspace.root
         let before = try operation(for: workspace)
-        guard try Workspace.discover(from: root, run: run) == workspace else {
+        guard try Workspace.discover(from: workspace.start, run: run) == workspace else {
             throw WorkspaceIdentityError.refused("Workspace changed at \(root.path).")
         }
 
@@ -75,10 +75,9 @@ struct WorkspaceVerifier {
             guard current == layout, try current.readMarker() == marker else {
                 throw WorkspaceIdentityError.refused("Workspace changed during verification at \(root.path).")
             }
-        } else if try entryExists(root.appending(path: ".jj").path) {
-            // A checkout can become colocated during Git's layout queries
-            // without any change to its root or Git directory.
-            throw WorkspaceIdentityError.refused("Workspace provider changed at \(root.path).")
+        }
+        guard try workspace.isCurrentSelection() else {
+            throw WorkspaceIdentityError.refused("Workspace selection changed at \(workspace.start.path).")
         }
         if let owner {
             try verifyMove(of: owner, to: workspace)

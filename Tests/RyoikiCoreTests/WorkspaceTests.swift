@@ -135,3 +135,35 @@ func withDirectory(_ body: (URL) throws -> Void) throws {
         #expect(try entryExists(retired.path))
     }
 }
+
+@Test func `a nearer checkout appearing during discovery stops selection`() throws {
+    try withDirectory { directory in
+        let root = try gitFixture(directory)
+        let nested = root.appending(path: "subdir")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+        #expect(throws: WorkspaceError.self) {
+            try Workspace.discover(from: nested) { command, args, location in
+                let result = try runCommand(command, args, in: location)
+                try fixtureCommand(nested, "git", "init", "-q")
+                return result
+            }
+        }
+        #expect(try Workspace.discover(from: nested).root.path == nested.path)
+    }
+}
+
+@Test func `a nested caller must still belong to its discovered owner`() throws {
+    try withDirectory { directory in
+        let root = try gitFixture(directory)
+        let nested = root.appending(path: "subdir")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+        let workspace = try Workspace.discover(from: nested)
+        let registry = WorkspaceRegistry(directory: directory.appending(path: "state"))
+        let id = try registry.withWorkspace(workspace, access: .registerIfNeeded) { $0 }
+        let outer = try Workspace.discover(from: root)
+        #expect(try registry.withWorkspace(outer) { $0 } == id)
+        try fixtureCommand(nested, "git", "init", "-q")
+        #expect(throws: WorkspaceIdentityError.self) { try registry.withWorkspace(workspace) { $0 } }
+        #expect(try registry.withWorkspace(outer) { $0 } == id)
+    }
+}

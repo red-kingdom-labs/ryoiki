@@ -15,10 +15,19 @@ package struct Workspace: Equatable {
     /// operations require this evidence before they may trust the caller's root.
     let discoveredRootID: String?
 
+    private(set) var start: URL
+    private var startID: String?
+
     init(root: URL, provider: Provider) {
         self.root = root
         self.provider = provider
         discoveredRootID = try? WorkspaceLayout.directoryID(root)
+        start = root
+        startID = discoveredRootID
+    }
+
+    package static func == (lhs: Workspace, rhs: Workspace) -> Bool {
+        lhs.root == rhs.root && lhs.provider == rhs.provider && lhs.discoveredRootID == rhs.discoveredRootID
     }
 
     package static func discover(from directory: URL) throws -> Workspace {
@@ -26,27 +35,44 @@ package struct Workspace: Equatable {
     }
 
     static func discover(from directory: URL, run: CommandRunner) throws -> Workspace {
-        let providers: [any WorkspaceProvider] = [JJProvider(), GitProvider()]
-        guard var root = directory.physicalDirectory else {
+        guard let start = directory.physicalDirectory else {
             throw WorkspaceError.cannotInspect(directory, "Cannot resolve the directory path.")
         }
-        let start = root
         let startID = try? WorkspaceLayout.directoryID(start)
+        let (root, provider) = try nearestMarker(from: start)
+        let rootID = try? WorkspaceLayout.directoryID(root)
+        var workspace = try provider.resolve(at: root, run: run)
+        workspace.start = start
+        workspace.startID = startID
+        guard workspace.discoveredRootID == rootID, try workspace.isCurrentSelection() else {
+            throw WorkspaceError.cannotInspect(root, "Working copy changed during discovery.")
+        }
+        return workspace
+    }
+
+    /// A nested checkout can appear without replacing either directory.
+    /// Repeat the marker walk without launching another provider process.
+    func isCurrentSelection() throws -> Bool {
+        let (candidate, selected) = try Self.nearestMarker(from: start)
+        let command = switch provider {
+        case .jujutsu: "jj"
+        case .git: "git"
+        }
+        return candidate == root && selected.command == command &&
+            (try? WorkspaceLayout.directoryID(start)) == startID &&
+            (try? WorkspaceLayout.directoryID(root)) == discoveredRootID
+    }
+
+    private static func nearestMarker(from start: URL) throws -> (URL, any WorkspaceProvider) {
+        let providers: [any WorkspaceProvider] = [JJProvider(), GitProvider()]
+        var root = start
         while true {
-            let rootID = try? WorkspaceLayout.directoryID(root)
             // Search by directory first. jj wins only when the markers share a root.
             for provider in providers {
                 let marker = root.appending(path: ".\(provider.command)")
-                guard try exists(marker) else { continue }
-                let workspace = try provider.resolve(at: root, run: run)
-                // Provider output identifies a path. The caller and checkout
-                // must still occupy the directories where discovery started.
-                guard workspace.discoveredRootID == rootID,
-                      (try? WorkspaceLayout.directoryID(start)) == startID
-                else {
-                    throw WorkspaceError.cannotInspect(root, "Working copy changed during discovery.")
+                if try exists(marker) {
+                    return (root, provider)
                 }
-                return workspace
             }
             guard root.path != "/" else { throw WorkspaceError.notFound }
             root.deleteLastPathComponent()
