@@ -1,9 +1,24 @@
-# Ryoiki
+<h1 align="center">
+  <a href="#behind-the-name" title="Behind the name">
+    <img src="docs/ryoiki.svg" alt="Ryoiki" width="100%">
+  </a>
+  <br>
+  A domain for every&nbsp;workspace
+</h1>
 
-Ryoiki is a macOS-only CLI designed to give each [Jujutsu (`jj`) workspace][jj]
-or [Git worktree][git] its own **isolated development environment**.
-The goal is to let coding agents work in parallel on the same repository
-without competing for ports or interfering with each other’s services and data.
+<p align="center">
+  <strong>Ryoiki</strong> is a macOS CLI that gives each Jujutsu workspace or Git worktree
+  its own Linux&nbsp;container.<br>
+  Two agents can run the same app on <code>localhost:4000</code> with separate test databases.
+</p>
+
+<p align="center">
+  <a href="#developing-ryoiki">Build from source</a> ·
+  <a href="#start-and-stop-a-workspace-container">Start a container</a> ·
+  <a href="#project-configuration">Configuration</a> ·
+  <a href="docs/architecture.md">Architecture</a> ·
+  <a href="#behind-the-name">Behind the name</a>
+</p>
 
 > [!NOTE]
 > Ryoiki is in early development. Use `ryoiki status` to identify the working
@@ -13,9 +28,10 @@ without competing for ports or interfering with each other’s services and data
 
 ## Identify the current workspace
 
-Run `ryoiki status` from the root of a working copy or any subdirectory.
-It finds the nearest checkout and prints its absolute path. If jj and Git
-manage the same checkout, Ryoiki uses jj and includes the workspace name.
+Run `ryoiki status` anywhere in a [Jujutsu (`jj`) workspace][jj] or
+[Git worktree][git]. It finds the nearest checkout and prints its absolute
+path. If jj and Git manage the same checkout, Ryoiki uses jj and includes
+the workspace name.
 
 ```console
 $ ryoiki status
@@ -391,10 +407,10 @@ available. It verifies ownership before cleanup.
 
 ## Behind the name
 
-Ryoiki is a nod to Jujutsu (`jj`) by way of *Jujutsu Kaisen*. The Japanese
-word [領域 (*ryōiki*)][domain] means “domain,” as in the series’ *Domain
-Expansion* (領域展開, *ryōiki tenkai*). Here, each working copy gets a domain
-of its own.
+Ryoiki is a nod to Jujutsu (`jj`) by way of *Jujutsu Kaisen*. The banner
+shows Gojo’s hand sign for *Domain Expansion* (領域展開, *ryōiki tenkai*).
+The Japanese word [領域 (*ryōiki*)][domain] means “domain.” Here, each
+working copy gets a domain of its own.
 
 ## License
 
