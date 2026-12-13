@@ -138,14 +138,17 @@ struct WorkspaceLayout: Equatable {
             throw WorkspaceIdentityError.refused("Expected one Git registration for \(root.path).")
         }
         let dotGit = root.appending(path: ".git")
+        let commonLink = local.appending(path: "commondir")
         if local.path == common.path {
-            guard dotGit.path == local.path else {
+            guard dotGit.path == local.path, try !entryExists(commonLink.path) else {
                 throw WorkspaceIdentityError.refused("Unexpected Git directory \(local.path) for \(root.path).")
             }
         } else {
             let forward = try readFile(dotGit).removingLineEnding
             let back = try readFile(local.appending(path: "gitdir")).removingLineEnding
+            let shared = try readFile(commonLink).removingLineEnding
             guard forward.hasPrefix("gitdir: "),
+                  URL(filePath: shared, relativeTo: local).physicalDirectory?.path == common.path,
                   URL(filePath: String(forward.dropFirst(8)), relativeTo: root).physicalDirectory?.path == local.path,
                   URL(filePath: back, relativeTo: local).physicalDirectory?.path == dotGit.path
             else {

@@ -238,3 +238,56 @@ private func mark(_ root: URL, _ owner: WorkspaceIdentity? = nil) throws -> Work
         #expect(try Workspace.discover(from: root).provider == .jujutsu(name: "default"))
     }
 }
+
+@Test func `reoccupying the old path during move verification blocks reuse`() throws {
+    try withDirectory { directory in
+        let root = try jjFixture(directory)
+        let owner = try mark(root)
+        let moved = directory.appending(path: "moved")
+        let files = FileManager.default
+        try files.moveItem(at: root, to: moved)
+        let workspace = try Workspace.discover(from: moved)
+        #expect(try check(moved, owner).identity.id == owner.id)
+        var reads = 0
+        let verifier = WorkspaceVerifier { command, arguments, location in
+            let result = try runCommand(command, arguments, in: location)
+            if arguments.contains("op") {
+                reads += 1
+                if reads == 2 {
+                    try files.createDirectory(at: root, withIntermediateDirectories: false)
+                }
+            }
+            return result
+        }
+        #expect(throws: WorkspaceIdentityError.self) {
+            try verifier.verify(workspace, claims: [WorkspaceClaim(identity: owner, pending: false)])
+        }
+        #expect(reads == 2)
+    }
+}
+
+@Test func `changing Git common directory during inspection blocks reuse`() throws {
+    try withDirectory { directory in
+        let root = try gitFixture(directory)
+        let linked = directory.appending(path: "linked")
+        try fixtureCommand(root, "git", "worktree", "add", "--detach", linked.path, "HEAD")
+        let owner = try mark(linked)
+        let workspace = try Workspace.discover(from: linked)
+        let layout = try WorkspaceLayout(workspace, run: runCommand)
+        let pointer = layout.marker.deletingLastPathComponent().appending(path: "commondir")
+        let other = directory.appending(path: "other")
+        try fixtureCommand(directory, "git", "init", "-q", other.path)
+        let changed = Data("\(other.path)/.git\n".utf8)
+        let verifier = WorkspaceVerifier { command, arguments, location in
+            let result = try runCommand(command, arguments, in: location)
+            if arguments.starts(with: ["worktree", "list"]) {
+                try changed.write(to: pointer)
+            }
+            return result
+        }
+        #expect(throws: WorkspaceIdentityError.self) {
+            try verifier.verify(workspace, claims: [WorkspaceClaim(identity: owner, pending: false)])
+        }
+        #expect(try Data(contentsOf: pointer) == changed)
+    }
+}

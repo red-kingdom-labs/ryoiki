@@ -80,6 +80,9 @@ struct WorkspaceVerifier {
             // without any change to its root or Git directory.
             throw WorkspaceIdentityError.refused("Workspace provider changed at \(root.path).")
         }
+        if let owner {
+            try verifyMove(of: owner, to: workspace)
+        }
         let identity = WorkspaceIdentity(
             id: owner?.id ?? UUID(), directories: layout.directories, path: root.path,
             name: workspace.jjName, operation: operation,
@@ -105,7 +108,13 @@ struct WorkspaceVerifier {
                     "Marker \(marker?.uuidString ?? "missing"). Claims [\(owners)].",
             )
         }
-        let owner = claim.identity
+        return claim.identity
+    }
+
+    /// Check vacancy after all provider queries, just before accepting the move.
+    private func verifyMove(of owner: WorkspaceIdentity, to workspace: Workspace) throws {
+        let path = workspace.root.path
+        let name = workspace.jjName
         if owner.path != path {
             guard owner.name == name, try !entryExists(owner.path) else {
                 throw WorkspaceIdentityError.refused(
@@ -113,7 +122,6 @@ struct WorkspaceVerifier {
                 )
             }
         }
-        return owner
     }
 
     private func operation(for workspace: Workspace) throws -> String? {
