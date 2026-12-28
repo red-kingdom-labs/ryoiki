@@ -1,7 +1,7 @@
 # Copyright 2026 Red Kingdom Labs LLC
 # SPDX-License-Identifier: Apache-2.0
 
-min_version = "2026.12.2"
+min_version = "2026.12.21"
 
 [settings]
 lockfile = true
@@ -9,7 +9,7 @@ lockfile_platforms = ["macos-arm64"]
 
 [tools]
 "github:jdx/arbitre" = "3.2.0"
-shellcheck = "0.11.0"
+shellcheck = "0.12.0"
 "spm:swiftlang/swift-format" = "604.0.0"
 
 [vars]
