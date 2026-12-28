@@ -100,6 +100,32 @@ final class EnvironmentRegistryTests {
     #expect(try registry.lookup(at: root) == .reuse(replacement))
   }
 
+  @Test func reconciliationRequiresTheResolvedDestinationAndStoresTheCanonicalPath() throws {
+    let owner = try registry.provision(at: root)
+    try files.moveItem(atPath: root.string, toPath: moved.string)
+    let alias = sandbox.appending("alias")
+    try files.createSymbolicLink(atPath: alias.string, withDestinationPath: moved.string)
+
+    #expect(try registry.lookup(at: alias) == .reconcile(owner))
+    #expect(throws: RegistryError.self) { try registry.reconcile(owner, at: alias) }
+    #expect(try registry.record(id: owner.id) == owner)
+
+    let destination = FilePath("/System/Volumes/Data" + moved.string)
+    #expect(try WorkspaceDiscovery.physicalPath(of: destination) == destination)
+    let confirmed = try registry.reconcile(owner, at: destination)
+    #expect(confirmed.id == owner.id)
+    #expect(confirmed.lastVerifiedPath == moved)
+    #expect(try registry.lookup(at: alias) == .reuse(confirmed))
+  }
+
+  @Test func movedEntryNoLongerMatchesThePinnedSpelling() throws {
+    let pinned = try OpenWorkspace(root)
+    #expect(try pinned.isAlternateSpelling(root))
+    try files.moveItem(atPath: root.string, toPath: moved.string)
+    // Same volume and inode, but the directory has moved since the observation.
+    #expect(try !pinned.isAlternateSpelling(moved))
+  }
+
   @Test func equivalentUnicodeNamesReserveTheSameEntryEvenAcrossVolumeChanges() throws {
     let composed = sandbox.appending("caf\u{e9}")
     let decomposed = sandbox.appending("cafe\u{301}")
@@ -208,6 +234,21 @@ final class EnvironmentRegistryTests {
     #expect(try databaseBytes().isEmpty)
     let owner = try registry.provision(at: root)
     #expect(try registry.lookup(at: root) == .reuse(owner))
+  }
+
+  @Test func missingConfigurationCannotInitializeARegistry() throws {
+    try files.removeItem(atPath: root.appending("ryoiki.toml").string)
+    #expect(throws: RegistryError.self) { try registry.provision(at: root) }
+    #expect(!files.fileExists(atPath: directory.string))
+  }
+
+  @Test(.enabled(if: geteuid() != 0))
+  func unreadableConfigurationPreventsBinding() throws {
+    let configuration = root.appending("ryoiki.toml").string
+    try #require(chmod(configuration, 0) == 0)
+    defer { _ = chmod(configuration, 0o600) }
+    #expect(throws: RegistryError.self) { try registry.provision(at: root) }
+    #expect(!files.fileExists(atPath: directory.string))
   }
 
   @Test(arguments: ["-journal", "-wal", "-shm"], [false, true])
@@ -337,11 +378,47 @@ final class EnvironmentRegistryTests {
     #expect(try databaseBytes() == original)
   }
 
-  @Test(arguments: ["moved", "dangling"])
+  @Test func alternateClaimAtFormerLocationBlocksReconciliation() throws {
+    let owner = try registry.provision(at: root)
+    try files.moveItem(atPath: root.string, toPath: moved.string)
+    try configure(root)
+    #expect(try registry.lookup(at: moved) == .reconcile(owner))
+
+    // A second owner reserved the same name under an older startup volume spelling.
+    let claim = WorkspaceObservation(
+      identity: WorkspaceIdentity(volumeID: UUID(), fileID: 42),
+      path: FilePath("/System/Volumes/Data" + root.string),
+      onStartupDataVolume: false, reliable: true
+    ).binding(id: UUID())
+    let db = try #require(try RegistryDatabase(directory: directory, access: .write))
+    try db.transaction { try db.insert(claim) }
+    #expect(try registry.lookup(at: moved) == .refuse(.unverifiedFormerLocation(owner.id)))
+    #expect(throws: RegistryError.self) { try registry.reconcile(owner, at: moved) }
+    try registry.detach(claim)
+    #expect(try registry.lookup(at: moved) == .reconcile(owner))
+  }
+
+  @Test func adverseHistoryOfActiveReplacementBlocksReconciliation() throws {
+    let owner = try registry.provision(at: root)
+    try files.moveItem(atPath: root.string, toPath: moved.string)
+    try registry.detach(owner)
+    let detached = try #require(try registry.record(id: owner.id))
+    try configure(root)
+    let replacement = try registry.provision(at: root)
+    #expect(try registry.lookup(at: moved) == .reconcile(detached))
+
+    try registry.recordAdverseHistory(.deletion, for: replacement.id)
+    #expect(try registry.lookup(at: moved) == .refuse(.unverifiedFormerLocation(owner.id)))
+    #expect(throws: RegistryError.self) { try registry.reconcile(detached, at: moved) }
+    #expect(try registry.record(id: owner.id) == detached)
+  }
+
+  @Test(arguments: ["moved", "dangling", "unregistered"])
   func uncertainFormerLocationPreventsReconciliation(target: String) throws {
     let owner = try registry.provision(at: root)
     let original = try databaseBytes()
     try files.moveItem(atPath: root.string, toPath: moved.string)
+    if target == "unregistered" { try configure(sandbox.appending(target)) }
     try files.createSymbolicLink(atPath: root.string, withDestinationPath: target)
     #expect(try registry.lookup(at: moved) == .refuse(.unverifiedFormerLocation(owner.id)))
     #expect(throws: RegistryError.self) { try registry.reconcile(owner, at: moved) }

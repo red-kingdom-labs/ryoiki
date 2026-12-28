@@ -9,6 +9,35 @@ import Testing
 @testable import RyoikiCore
 
 struct RegistryPolicyTests {
+  @Test(arguments: [false, true])
+  func refusalReasonsPrioritizeReliableEvidenceThenConflicts(alternate: Bool) {
+    let volume = UUID()
+    let owner = EnvironmentRecord(
+      id: UUID(), identity: WorkspaceIdentity(volumeID: volume, fileID: 1),
+      lastVerifiedPath: "/old", onStartupDataVolume: true, active: true, adverseHistory: .deletion)
+    let claim = WorkspaceObservation(
+      identity: WorkspaceIdentity(volumeID: volume, fileID: 2),
+      path: alternate ? "/NEW" : "/new", onStartupDataVolume: true, reliable: true
+    ).binding(id: UUID())
+
+    func decide(_ records: [EnvironmentRecord], reliable: Bool = true) -> RegistryDecision {
+      let observation = WorkspaceObservation(
+        identity: owner.identity, path: "/new", onStartupDataVolume: true, reliable: reliable)
+      return RegistryPolicy.decide(
+        records: records, observation: observation,
+        alternatePaths: alternate ? [claim.lastVerifiedPath] : []
+      ) { _ in
+        Issue.record("A conclusive refusal must skip the former location check.")
+        return true
+      }
+    }
+
+    #expect(decide([owner, claim], reliable: false) == .refuse(.unreliableIdentity))
+    #expect(decide([owner, claim]) == .refuse(.conflictingOwners))
+    #expect(decide([claim]) == .refuse(.claimedPath(claim.id)))
+    #expect(decide([owner]) == .refuse(.adverseHistory(owner.id)))
+  }
+
   @Test func swiftDecisionsMatchTheVerifiedModel() throws {
     let source = URL(filePath: #filePath)
     let fixtures = source.deletingLastPathComponent().deletingLastPathComponent()

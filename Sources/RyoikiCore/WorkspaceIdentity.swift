@@ -171,13 +171,13 @@ final class OpenWorkspace {
         }
       }
       return UUID(uuid: attributes.uuid)
-    } catch let error as Errno where error.rawValue == EACCES || error.rawValue == EPERM {
+    } catch let error as Errno {
       // A mount below another user's private directory may be unsearchable. Ask
       // Disk Arbitration about the backing volume. A snapshot has its own UUID.
       let device = withUnsafeBytes(of: mount.f_mntfromname) {
         String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
       }
-      guard device.wholeMatch(of: #/\/dev\/disk[0-9]+s[0-9]+/#) != nil,
+      guard canUseBackingVolume(device: device, after: error),
         let session = DASessionCreate(nil),
         let disk = DADiskCreateFromBSDName(nil, session, device),
         let description = DADiskCopyDescription(disk) as? [String: Any],
@@ -187,6 +187,11 @@ final class OpenWorkspace {
       else { throw error }
       return uuid
     }
+  }
+
+  static func canUseBackingVolume(device: String, after error: Errno) -> Bool {
+    guard error.rawValue == EACCES || error.rawValue == EPERM else { return false }
+    return device.wholeMatch(of: #/\/dev\/disk[0-9]+s[0-9]+/#) != nil
   }
 }
 

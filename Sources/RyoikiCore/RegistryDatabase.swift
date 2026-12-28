@@ -9,6 +9,7 @@ import System
 /// Each operation owns one connection and a single consistent view of both ownership indexes.
 final class RegistryDatabase {
   enum Access { case readOnly, write, provision }
+  enum InitialState { case missing, empty, initialized }
 
   private let database: OpaquePointer
   private let access: Access
@@ -28,28 +29,35 @@ final class RegistryDatabase {
     let file = parent.appending("registry.sqlite3")
     // SQLite may replay a stray WAL even when the main file still has a rollback header.
     try Self.rejectWAL(in: parent)
-    // Inspect the journal first. A concurrent initializer publishes a complete
-    // database before it can create a journal at the destination.
-    let journal = parent.appending("registry.sqlite3-journal")
-    let hasJournal = try Self.privateItem(journal, type: S_IFREG) != nil
-    let existing = try Self.privateItem(file, type: S_IFREG)
-    if let existing, existing.st_size > 0 {
-      try self.init(file: file, access: access, empty: false)
-      return
-    }
 
-    // A bare zero-byte file can remain after an interrupted older initializer.
-    guard !hasJournal else {
-      throw RegistryError("Cannot verify the incomplete registry at \(file).")
+    let state = try Self.initialState(of: file) { path in
+      try Self.privateItem(path, type: S_IFREG)?.st_size
     }
-    guard access == .provision else { return nil }
-    if existing == nil {
+    guard state == .initialized || access == .provision else { return nil }
+    if state == .missing {
       try Self.publishEmptyRegistry(in: parent, at: file)
       guard let published = try Self.privateItem(file, type: S_IFREG), published.st_size > 0 else {
         throw RegistryError("Cannot verify the initialized registry at \(file).")
       }
     }
-    try self.init(file: file, access: access, empty: existing?.st_size == 0)
+    try self.init(file: file, access: access, empty: state == .empty)
+  }
+
+  static func initialState(of file: FilePath, sizeOf: (FilePath) throws -> off_t?) throws
+    -> InitialState
+  {
+    // A concurrent provisioner publishes the main file before creating a journal.
+    // Inspect the journal first so we cannot pair an absent file with a newer journal.
+    let journal = file.removingLastComponent().appending("registry.sqlite3-journal")
+    let hasJournal = try sizeOf(journal) != nil
+    let size = try sizeOf(file)
+    if let size, size > 0 { return .initialized }
+
+    // A bare zero-byte file can remain after an interrupted older initializer.
+    guard !hasJournal else {
+      throw RegistryError("Cannot verify the incomplete registry at \(file).")
+    }
+    return size == nil ? .missing : .empty
   }
 
   private static func rejectWAL(in directory: FilePath) throws {

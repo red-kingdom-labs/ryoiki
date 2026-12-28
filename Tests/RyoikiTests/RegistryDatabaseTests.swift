@@ -63,6 +63,51 @@ final class RegistryDatabaseTests {
     return try Data(contentsOf: URL(filePath: copy.string + "-wal"))
   }
 
+  @Test func concurrentPublicationCannotBeMistakenForAnOrphanJournal() throws {
+    // The first inspection sees an empty directory. Before the second one a
+    // different writer publishes a complete database and opens a journal.
+    var published = false
+    let state = try RegistryDatabase.initialState(of: file) { path in
+      defer { published = true }
+      guard published else { return nil }
+      return path == file ? 8192 : 512
+    }
+    #expect(state == .initialized)
+  }
+
+  @Test(arguments: ["-wal", "-shm"])
+  func danglingSidecarsBlockOpeningTheRegistry(suffix: String) throws {
+    let link = file.string + suffix
+    let target = sandbox.appending("missing").string
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target)
+    let original = try Data(contentsOf: URL(filePath: file.string))
+
+    #expect(throws: RegistryError.self) {
+      try RegistryDatabase(directory: directory, access: .readOnly)
+    }
+    #expect(throws: RegistryError.self) { try registry.provision(at: owner.lastVerifiedPath) }
+    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link) == target)
+    #expect(!FileManager.default.fileExists(atPath: target))
+    #expect(try Data(contentsOf: URL(filePath: file.string)) == original)
+  }
+
+  @Test(arguments: [18, 19])
+  func incompatibleReadOrWriteFormatBlocksOpeningBeforeAnyQuery(offset: Int) throws {
+    let url = URL(filePath: file.string)
+    var bytes = try Data(contentsOf: url)
+    try #require(Array(bytes[18...19]) == [1, 1])
+    bytes[offset] = 2
+    try bytes.write(to: url)
+    let original = try snapshot()
+    for access in [RegistryDatabase.Access.readOnly, .write, .provision] {
+      let error = try #require(throws: RegistryError.self) {
+        try RegistryDatabase(directory: directory, access: access)
+      }
+      #expect(error.description.contains("Invalid registry header"))
+    }
+    #expect(try snapshot() == original)
+  }
+
   @Test func staleWALCannotMaskRecordedDeletionInRollbackMode() throws {
     let wal = try staleWAL()
     try #require(!wal.isEmpty)

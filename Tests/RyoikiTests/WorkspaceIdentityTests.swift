@@ -84,6 +84,19 @@ struct WorkspaceIdentityTests {
     #expect(attempts == 2)
   }
 
+  @Test(arguments: [EACCES, EPERM])
+  func backingVolumeFallbackExcludesSnapshots(permissionError: Int32) {
+    let error = Errno(rawValue: permissionError)
+    let device = "/dev/disk12s34"
+    #expect(OpenWorkspace.canUseBackingVolume(device: device, after: error))
+    for other in [device + "s1", "snapshot@" + device, "/dev/disk12", "/unknown"] {
+      #expect(!OpenWorkspace.canUseBackingVolume(device: other, after: error))
+    }
+    for failure in [EIO, ENOENT] {
+      #expect(!OpenWorkspace.canUseBackingVolume(device: device, after: Errno(rawValue: failure)))
+    }
+  }
+
   @Test(.enabled(if: geteuid() != 0))
   func inaccessibleMountUsesBackingVolumeAndStillDetectsDuplicates() throws {
     let directory = try makeTemporaryDirectory()
