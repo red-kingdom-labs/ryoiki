@@ -206,8 +206,13 @@ its persistent data** and leaves the source directory alone.
 
 The physical directory owns the environment. A private SQLite registry on
 the Mac pairs each environment UUID with the directory’s filesystem volume
-UUID and file ID. Reusing a path alone never gives a new workspace access
-to the previous workspace’s database.
+UUID, file ID, and last verified physical path. Reusing a path alone never
+gives a new workspace access to the previous workspace’s database.
+
+The proposed [workspace identity policy](docs/decisions/workspace-identity.md)
+limits automatic reuse to the Mac’s APFS startup Data volume. A copy of a
+whole disk image can reproduce all three identifiers. On other supported
+local APFS volumes, reusing data requires confirmation.
 
 | Change | Effect on the environment |
 | --- | --- |
