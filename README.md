@@ -22,8 +22,9 @@
 </p>
 
 > [!NOTE]
-> The CLI supports `--help`, `--version`, and [`status`](#finding-the-workspace).
-> The other commands and configuration settings below describe the proposed interface.
+> The CLI supports `--help`, `--version`, [`status`](#finding-the-workspace),
+> and [`validate`](#project-configuration). The other commands below describe
+> the proposed interface.
 
 ## Build and test
 
@@ -63,6 +64,7 @@ Once the checks pass, try the debug build.
 .build/debug/ryoiki --help
 .build/debug/ryoiki --version
 .build/debug/ryoiki status --help
+.build/debug/ryoiki validate --help
 ```
 
 The CLI writes help and version information to stdout. Invalid commands
@@ -111,10 +113,47 @@ Commands the agent runs directly on the Mac retain its usual permissions.
 
 ## Project configuration
 
-A **workspace** is a directory with a `ryoiki.toml`. The file describes the
-environment and can travel with the project. In this Phoenix example, the
-`Containerfile` provides Elixir and PostgreSQL, and the database startup
-script stores its files under `/data`.
+A **workspace** is a directory with a `ryoiki.toml`. For a minimal project,
+put a `Containerfile` in that directory and save these two lines in
+`ryoiki.toml`.
+
+```toml
+[environment]
+containerfile = "Containerfile"
+```
+
+Run `ryoiki validate` from the workspace root or any subdirectory. It
+prints the root on success. It checks the configuration and file path
+without interpreting the Containerfile, running project code, registering
+the workspace, or creating files or containers.
+
+| Key in `[environment]` | Value |
+| --- | --- |
+| `containerfile` | Required string. Path to a readable regular file relative to the workspace root, such as `"dev/Containerfile"`. |
+| `cpus` | Optional integer. Number of virtual CPUs, for example `cpus = 2`. |
+| `memory` | Optional string. Memory as a positive integer with a binary unit (`M`, `Mi`, `MiB`, `G`, `Gi`, `GiB`, `T`, `Ti`, or `TiB`, case-insensitive), for example `memory = "2GiB"` or `memory = "1024M"`. |
+
+Absolute paths and `..` components are invalid. Symlinks must resolve to
+a file inside the workspace. Each limit may be omitted independently.
+When present, `cpus` must be between 1 and 4,294,967,295 inclusive, and
+`memory` must resolve to between `1MiB` and `4294967295MiB` inclusive
+(bare integers and decimal units like `MB` or `GB` are rejected).
+Validation doesn't check the capacity of the current Mac.
+
+Unknown keys or tables, missing settings, wrong types, and file errors
+cause `validate` to exit nonzero. The diagnostic on stderr names the
+configuration file and the relevant key. For malformed TOML, it includes
+the line number. Ryoiki escapes control characters in diagnostics and
+limits nesting to 64 levels across arrays, inline tables, and dotted
+keys. An invalid child configuration always stops validation, even if its
+parent is valid.
+
+### Proposed services and hooks
+
+The following Phoenix example shows settings planned for a future release.
+The current validator rejects `services` and `hooks`. The `Containerfile`
+provides Elixir and PostgreSQL, and the database startup script stores its
+files under `/data`.
 
 ```toml
 [environment]

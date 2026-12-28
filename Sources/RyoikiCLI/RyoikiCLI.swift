@@ -10,7 +10,7 @@ struct RyoikiCLI: ParsableCommand {
     commandName: "ryoiki",
     abstract: "Manage isolated Linux development environments for macOS workspaces.",
     version: Ryoiki.version,
-    subcommands: [Status.self]
+    subcommands: [Status.self, Validate.self]
   )
 }
 
@@ -21,5 +21,16 @@ struct Status: ParsableCommand {
 
   func run() throws {
     print(try WorkspaceDiscovery.findRoot())
+  }
+}
+
+struct Validate: ParsableCommand {
+  static let configuration = CommandConfiguration(
+    abstract: "Check the current workspace configuration and Containerfile path."
+  )
+
+  func run() throws {
+    let workspace = try WorkspaceConfiguration.load()
+    print("Valid configuration at \(workspace.root).")
   }
 }

@@ -2,7 +2,8 @@
 
 From a checkout of `main`, follow [Build and test](README.md#build-and-test)
 to set up Xcode and mise, run the checks, and try the CLI. The CLI currently
-supports `--help`, `--version`, and [`status`](README.md#finding-the-workspace).
+supports `--help`, `--version`, [`status`](README.md#finding-the-workspace),
+and [`validate`](README.md#project-configuration).
 The other workspace commands in the README describe the proposed interface.
 
 Create a branch for one change. For changes to workspace identity or

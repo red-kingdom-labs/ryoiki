@@ -103,4 +103,10 @@ final class WorkspaceDiscoveryTests {
       try WorkspaceDiscovery.findRoot(from: missing)
     }
   }
+
+  @Test func diagnosticEscapesControlsInPathsAndKeepsPrintableUnicode() {
+    let path = parent.appending("領域\n\u{1B}[2K")
+    let error = WorkspaceDiscoveryError.missingConfiguration(root: path)
+    #expect(error.description.contains(#"領域\n\u{1B}[2K"#))
+  }
 }
