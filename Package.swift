@@ -12,10 +12,11 @@ let package = Package(
     .library(name: "RyoikiCore", targets: ["RyoikiCore"]),
   ],
   dependencies: [
-    .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.8.2")
+    .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.8.2"),
+    .package(url: "https://github.com/dduan/TOMLDecoder.git", from: "0.4.5"),
   ],
   targets: [
-    .target(name: "RyoikiCore"),
+    .target(name: "RyoikiCore", dependencies: ["TOMLDecoder"]),
     .executableTarget(
       name: "RyoikiCLI",
       dependencies: [

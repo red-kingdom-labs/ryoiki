@@ -5,6 +5,8 @@ import Darwin
 import System
 
 public enum WorkspaceDiscovery {
+  static let configurationName = "ryoiki.toml"
+
   /// Finds the nearest workspace without reading configuration contents or registering a root.
   ///
   /// For each directory without a configuration entry, `isRegistered` receives its physical
@@ -18,7 +20,7 @@ public enum WorkspaceDiscovery {
     var candidate = start
 
     repeat {
-      if try hasConfiguration(at: candidate.appending("ryoiki.toml")) {
+      if try hasReadableRegularFile(at: candidate.appending(configurationName)) {
         return candidate
       }
 
@@ -30,10 +32,10 @@ public enum WorkspaceDiscovery {
     throw WorkspaceDiscoveryError.notFound(startingAt: start)
   }
 
-  private static func physicalPath(of directory: FilePath) throws -> FilePath {
-    try directory.withPlatformString { path in
-      guard let resolved = realpath(path, nil) else {
-        throw WorkspaceDiscoveryError.inaccessible(directory, Errno(rawValue: errno))
+  static func physicalPath(of path: FilePath) throws -> FilePath {
+    try path.withPlatformString { name in
+      guard let resolved = realpath(name, nil) else {
+        throw WorkspaceDiscoveryError.inaccessible(path, Errno(rawValue: errno))
       }
       defer { free(resolved) }
 
@@ -41,7 +43,7 @@ public enum WorkspaceDiscovery {
     }
   }
 
-  private static func hasConfiguration(at path: FilePath) throws -> Bool {
+  static func hasReadableRegularFile(at path: FilePath) throws -> Bool {
     try path.withPlatformString { name in
       // A dangling symlink is an entry too. Only absence lets us try the parent.
       var info = stat()
