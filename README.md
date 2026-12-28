@@ -47,13 +47,15 @@ mise install
 mise run check
 ```
 
-`mise install` downloads [Arbitre](https://github.com/jdx/arbitre) and
+`mise install` downloads [Arbitre](https://github.com/jdx/arbitre),
+[Lean](https://github.com/leanprover/lean4), and
 [ShellCheck](https://github.com/koalaman/shellcheck). The first install also
 builds [swift-format](https://github.com/swiftlang/swift-format) from source,
 which can take a few minutes.
 
-`mise run check` verifies Swift formatting, lint rules, and GitHub Actions
-workflows before building and running the tests. It exits nonzero
+`mise run check` lints Swift and GitHub Actions workflows and verifies the
+[registry proofs and decision fixtures](docs/decisions/workspace-identity.md#reproducing-the-checks)
+before building and running the tests. It exits nonzero
 on failure, leaves source files unchanged, and runs without a VM or container
 service. The first build needs network access to fetch the dependencies
 pinned in [`Package.resolved`](Package.resolved).
@@ -74,8 +76,9 @@ the CLI after an edit, run `mise run build`.
 ### Continuous integration
 
 [GitHub Actions](.github/workflows/ci.yml) checks every pull request and
-push to `main` on macOS. It runs the linters, builds the CLI, runs the
-tests, and smoke-tests the executable with `--help` and `--version`.
+push to `main` on macOS. It runs the linters and `mise run proofs`, builds
+the CLI, runs the tests, and smoke-tests the executable with `--help` and
+`--version`.
 
 The [contribution guide](CONTRIBUTING.md) explains how to run individual
 checks, [reproduce CI locally](CONTRIBUTING.md#running-ci-locally), and
@@ -189,14 +192,21 @@ path of the nearest directory containing `ryoiki.toml`. Ryoiki resolves
 directory symlinks before walking up, so entering a project through a
 symlink gives the same result as entering it directly.
 
+If the registry verifies an existing owner for automatic reuse, a second
+line shows `Environment` followed by its UUID. If a move or other change
+requires confirmation, `status` exits nonzero and reports the UUID and
+both physical paths on stderr. Conflicting or uncertain evidence also
+stops the command.
+
 The first `ryoiki.toml` entry must be a readable regular file. A directory,
 symlink, or unreadable file stops the search, even inside a configured
 parent. If discovery fails or finds no workspace, `status` prints a
 diagnostic to stderr and exits nonzero.
 
 Discovery is read-only. It skips TOML validation and creates no files or
-environments. Once the registry is available, a registered child that loses
-its configuration will also block fallback to the parent.
+environments. If a registered child loses its configuration, both
+`status` and `validate` stop there, even when the parent has a valid
+configuration.
 
 ## What happens to my data?
 
@@ -204,22 +214,32 @@ Use `ryoiki stop` to pause work and keep your data. When you’re finished
 with an experiment, `ryoiki destroy` removes the environment **including
 its persistent data** and leaves the source directory alone.
 
-The physical directory owns the environment. A private SQLite registry on
-the Mac pairs each environment UUID with the directory’s filesystem volume
-UUID, file ID, and last verified physical path. Reusing a path alone never
-gives a new workspace access to the previous workspace’s database.
+The physical directory owns the environment. The private SQLite registry at
+`~/Library/Application Support/Ryoiki/registry.sqlite3` pairs each environment
+UUID with the directory’s filesystem volume UUID, file ID, and last verified
+physical path. Only explicit provisioning through
+[`RyoikiCore`](Sources/RyoikiCore/EnvironmentRegistry.swift) creates a record.
+The CLI currently reads the registry and has no provisioning command.
 
-The proposed [workspace identity policy](docs/decisions/workspace-identity.md)
+The [workspace identity policy](docs/decisions/workspace-identity.md)
 limits automatic reuse to the Mac’s APFS startup Data volume. A copy of a
 whole disk image can reproduce all three identifiers. On other supported
 local APFS volumes, reusing data requires confirmation.
+
+An active path claim blocks a replacement until the previous owner is
+explicitly detached or its move is confirmed. The replacement then gets
+its own UUID on provisioning. If a directory’s identifiers reappear after
+a recorded deletion, Ryoiki refuses attachment even with confirmation.
+An absent path alone does not establish deletion.
+
+The planned lifecycle commands will apply these rules as follows.
 
 | Change | Effect on the environment |
 | --- | --- |
 | Edit `ryoiki.toml`, switch branches, or replace all files in place | The same directory keeps its environment. |
 | Move the directory on the same volume | Ryoiki recognizes the move. With your confirmation, it recreates the container with the new source mount and keeps the data. |
-| Copy the directory, move it across volumes, or create a new directory at an old path | The next `up` starts fresh once Ryoiki rules out conflicting live mounts. |
-| Delete the workspace directory | The environment becomes detached. Use `ryoiki list` to find it by ID for cleanup or reattachment. |
+| Copy the directory, move it across volumes, or create a new directory at an old path | The next `up` starts fresh once conflicting claims and live mounts have been resolved. |
+| Delete the workspace directory | Use `ryoiki list` to find the original environment by ID for recovery or cleanup. |
 
 Ryoiki verifies ownership, the data volume, and the mounts before attaching
 existing data. If those checks are inconclusive, it leaves the resources

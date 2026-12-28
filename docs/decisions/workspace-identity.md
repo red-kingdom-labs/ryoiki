@@ -48,12 +48,12 @@ history. A separately mounted volume can be exchanged for a copy while
 the registry stays in place. Require confirmation on those volumes even
 at the same path.
 
-Apply the following rules in order. These are proposed registry decisions.
+Apply the following registry rules in order.
 Configuration, data ownership, and live resource checks still have to pass.
 
 | Evidence | Action |
 | --- | --- |
-| Missing or unreliable identifiers, unsupported volume, unreadable evidence, changing root, duplicate volume UUIDs, known ID reuse or rollback, or conflicting claims | **Refuse attachment.** Preserve all records and data. Resolve the conflict before retrying. In a swap of two registered roots, neither path wins. |
+| Missing or unreliable identifiers, unsupported volume, unreadable evidence, changing root, duplicate volume UUIDs, recorded deletion, known ID reuse or rollback, or conflicting claims | **Refuse attachment.** Preserve all records and data. Resolve the conflict before retrying. In a swap of two registered roots, neither path wins. |
 | One active owner, matching pair and physical path, both verifications on the startup Data volume, no contrary history | **Reuse** its environment UUID and data. Symlink entry and replacing the contents in place qualify. |
 | Exactly one matching pair, with a changed path, a detached owner, or a volume outside the automatic reuse policy | **Reconcile.** Show the environment UUID and both paths. Require explicit confirmation before updating the binding. |
 | A reliable new pair with no owner | **Start fresh** on explicit provisioning with a new UUID and separate data. This covers copies, directory clones, cross-volume moves and replacements, once the old path claim and any live use have been resolved. |
@@ -64,9 +64,20 @@ is present and the old name is absent or has a different, nonconflicting
 occupant. An inaccessible location, an offline volume, or a second live
 root claiming the pair blocks reconciliation.
 
-If only the path matches a record, resolve any live use before detaching
-that claim. Keep the old environment discoverable by UUID for explicit
-recovery or cleanup. A replacement never takes the former occupant's data.
+### Replacement and deletion
+
+**Refuse a replacement at an actively claimed path.** The caller must
+resolve live use and explicitly detach the former owner or confirm its
+move. Then provision the replacement separately with a new UUID. Combining
+detachment with provisioning would allow a request for a new workspace to
+change an unrelated owner's binding. Keep the old record discoverable by
+UUID for recovery or cleanup.
+
+**Refuse a pair that reappears after a recorded deletion**, even if the
+path matches and the user offers to reconcile. The pair now suggests
+recycled IDs or a rolled-back volume. Confirming a location cannot establish
+continuity in either case. Mere absence of a name never records deletion.
+Detachment releases the path and retains the evidence against the pair.
 
 ## Alternatives
 
@@ -80,12 +91,11 @@ and mistakes copies for their source.
 ## Consequences
 
 - Keep a random environment UUID as the durable primary key. Store the
-  volume UUID, the full unsigned file ID (for example, as an eight-byte
-  SQLite BLOB), and the last verified path bytes. Avoid global case
-  folding. Record whether the binding was verified on the startup Data
-  volume and whether it remains active. Enforce one active owner per
-  pair and per physical path. A detached record keeps its last evidence
-  without reserving that path forever.
+  volume UUID, the full unsigned file ID as an eight-byte big-endian
+  BLOB, and the last verified path bytes. Avoid global case folding.
+  Record whether the binding was verified on the startup Data volume
+  and whether it remains active. Reserve a pair across both active and
+  detached records. A unique index reserves a path only while active.
 - Lookup stays read-only. A missing configuration at a registered root or
   an uncertain lookup must stop discovery before it selects a parent.
   Only explicit provisioning or reconciliation can establish a binding.
@@ -98,6 +108,22 @@ and mistakes copies for their source.
   substitution of a trusted volume can still fool all three checks.
   If that risk is unacceptable, require independent authorization before
   reattaching data. No additional comparison of these fields can resolve it.
+
+### Registry storage
+
+[Schema version 1](../../Sources/RyoikiCore/RegistryDatabase.swift) uses
+SQLite's rollback journal. The private user directory has mode `0700`
+and the database has mode `0600`. Read-only connections never create
+the directory, initialize the schema or recover an interrupted write.
+They reject unexpected journal formats before querying because SQLite
+can update shared memory even from a read-only WAL connection. If a
+rollback journal needs recovery, lookup fails until a writer can recover it.
+
+Only [explicit provisioning](../../Sources/RyoikiCore/EnvironmentRegistry.swift)
+can initialize an empty registry. Binding changes take a write transaction
+before looking up both claims. Reconciliation and detachment check the
+record the caller confirmed. Resolving live use remains the caller's
+responsibility. Neither operation creates containers or modifies source files.
 
 ## macOS probe
 
@@ -169,7 +195,7 @@ these as fixtures for registry tests against an owner of `A/copy 21`.
 
 | Injected observation | What the registry can tell |
 | --- | --- |
-| `A/copy 21` | Indistinguishable from an exact match. With a recorded deletion, block automatic reuse. |
+| `A/copy 21` | Indistinguishable from an exact match. With a recorded deletion, refuse attachment. |
 | `A/moved/copy 21` | Looks like a move. Require reconciliation. If a distinct root at the old path still claims 21, refuse. |
 
 Also test two owners claiming the same pair, a failed old-path lookup
@@ -180,42 +206,39 @@ with another process.
 
 ## Addendum: Formal verification
 
-The registry decision table and ownership invariants are small, pure,
-and high-stakes enough to verify formally (for example, in Lean 4)
-before or alongside the Swift registry implementation.
+The [Lean 4 model](../../verification/Registry.lean) checks the decision
+policy and the four registry transitions. IDs and path bytes are represented
+by numbers because the policy only compares them for equality. The model
+takes filesystem reliability and the former-location check as inputs. It
+assumes that transactions are atomic and that the database enforces its
+uniqueness constraints.
 
-### Scope and trust boundary
+The proofs cover the model. APFS behavior, concurrent renames, SQLite
+and the Swift implementation remain outside that proof. A root can change
+again after verification. A future runtime must revalidate before use.
 
-Formal verification can exhaustively prove properties of the **decision
-policy and registry state machine**. It cannot prove macOS or APFS
-kernel behavior, nor can it catch an undetected rollback of a trusted
-volume; those remain empirical assumptions backed by the probe above.
-It also cannot catch Swift or SQLite coding bugs unless the verified
-model is connected back to the implementation under test.
+### Reproducing the checks
 
-### Architecture for verifiability
+Follow [Build and test](../../README.md#build-and-test) to install the Lean
+version pinned in [mise.toml](../../mise.toml). From the repository root,
+run the same proof check as CI.
 
-1. **Keep the Swift policy core pure.** Separate Darwin syscalls and
-   SQLite I/O from a pure decision function
-   `decide(registry, observation) -> Decision` over explicit value types
-   (observed pair, physical path, startup-volume flag, capability and
-   stability checks, former-location check, and matching records).
-2. **Formalize the policy and transitions in Lean 4.** Mirror the pure
-   `decide` function and the registry write operations (`provision`,
-   `reconcile`, `detach`, `recordAdverseHistory`) as an executable spec
-   and prove the safety theorems below.
-3. **Bridge the spec to Swift via differential testing.** Emit generated
-   edge-case scenarios and expected decisions from the verified spec as
-   JSON fixtures, and assert in `swift test` that the Swift policy core
-   matches on every fixture. Pair this with stateful property-based
-   tests against real SQLite.
-4. **Model filesystem/database races separately (optional).** Because
-   a database transaction cannot prevent a concurrent `rename`,
-   `RENAME_SWAP`, or delete/recreate, a bounded model checker such as
-   TLA+ or Quint is better suited than Lean for checking interleavings
-   across lookup, transaction commit, and open-fd path verification.
+```sh
+mise run proofs
+```
 
-### Core theorems and invariants to prove
+The task checks the proofs, treats Lean warnings (including `sorry`) as
+errors, and compares the generated decisions with the checked-in
+[fixtures](../../verification/decisions.json). A difference fails the check
+and prints a diff without changing the fixtures. `mise run check` includes
+this task.
+
+`swift test` needs no Lean installation. It checks the
+[Swift policy](../../Sources/RyoikiCore/RegistryPolicy.swift) against the
+fixtures and exercises every three-operation sequence of provisioning,
+detachment, reconciliation and recording deletion on a real SQLite registry.
+
+### Properties checked in Lean
 
 - **Non-startup volume policy:** Any observation with
   `onStartupDataVolume = false` never produces `reuse`.
@@ -226,7 +249,7 @@ model is connected back to the implementation under test.
   from `lastVerifiedPath` never produces `reuse`, and produces `refuse`
   whenever the former-location check is blocked.
 - **Adverse history memory:** Any matching record with recorded
-  deletion, rollback, or ID reuse never produces `reuse`.
+  deletion, rollback, or ID reuse produces `refuse`.
 - **Swap safety:** Whenever the observed pair matches one record and
   the observed path has a different active owner, the result is
   `refuse` (neither path wins).
@@ -235,18 +258,3 @@ model is connected back to the implementation under test.
 - **Registry uniqueness invariant:** Every mutating transition preserves
   at most one active owner per `(volumeUUID, fileID)` pair and at most
   one active owner per physical path.
-
-### Boundary questions to settle before writing the proof
-
-Formalizing the table above requires making two boundaries explicit:
-
-1. **Replacement at an active path:** When a new `(volumeUUID, fileID)`
-   pair appears at a path that still has an active record, should
-   `decide` return `refuse` until the old claim is detached explicitly,
-   or return a distinct outcome (for example,
-   `startFreshAfterDetach(oldEnv)`) that gates provisioning on resolving
-   live use and detaching the former owner?
-2. **Reappearance after observed deletion:** When a `(volumeUUID, fileID)`
-   pair with a recorded deletion reappears, should `decide` always
-   `refuse` (treating it as suspected ID reuse or rollback), or permit
-   explicit `reconcile` with a warning?

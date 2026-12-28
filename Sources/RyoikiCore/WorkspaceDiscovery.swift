@@ -11,10 +11,10 @@ public enum WorkspaceDiscovery {
   ///
   /// For each directory without a configuration entry, `isRegistered` receives its physical
   /// path. The read-only lookup returns true for a registered root and throws if the
-  /// registration status is unknown. By default, no roots are registered.
+  /// registration status is unknown. By default, it checks the local registry.
   public static func findRoot(
     from directory: FilePath = ".",
-    isRegistered: (FilePath) throws -> Bool = { _ in false }
+    isRegistered: (FilePath) throws -> Bool = EnvironmentRegistry().isRegistered
   ) throws -> FilePath {
     let start = try physicalPath(of: directory)
     var candidate = start
