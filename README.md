@@ -45,9 +45,10 @@ mise install
 mise run check
 ```
 
-`mise install` downloads [Arbitre](https://github.com/jdx/arbitre) and builds
-[swift-format](https://github.com/swiftlang/swift-format) from source the
-first time, which can take a few minutes. Mise maintains [`mise.lock`](mise.lock)
+`mise install` downloads [Arbitre](https://github.com/jdx/arbitre) and
+[ShellCheck](https://github.com/koalaman/shellcheck). The first install also
+builds [swift-format](https://github.com/swiftlang/swift-format) from source,
+which can take a few minutes. Mise maintains [`mise.lock`](mise.lock)
 automatically. When changing tool versions in [`mise.toml`](mise.toml), run
 `mise lock` to refresh download URLs and checksums, then commit both files.
 CI uses `mise install --locked`.
@@ -64,7 +65,7 @@ pinned in [`Package.resolved`](Package.resolved).
 | `mise run lint` | Check `Package.swift`, `Sources`, and `Tests` with `swift-format lint --strict`. |
 | `mise run format` | Apply automatic fixes in place. Rerun `mise run check` to see any remaining violations. |
 | `mise run test` | Build and run the tests. |
-| `mise run ci:lint` | Lint GitHub Actions workflows with Arbitre. |
+| `mise run ci:lint` | Lint GitHub Actions workflows with Arbitre and their shell scripts with ShellCheck. |
 | `mise run ci:run` | Run the [CI workflow locally](#continuous-integration) on a trusted checkout. |
 
 After building, try the executable directly.
@@ -81,7 +82,7 @@ to stderr and exit with a nonzero status.
 ### Continuous integration
 
 [GitHub Actions](.github/workflows/ci.yml) checks every pull request and
-push to `main` on macOS. It runs both linters, builds the CLI, runs the
+push to `main` on macOS. It runs the linters, builds the CLI, runs the
 tests, and smoke-tests the executable with `--help` and `--version`.
 
 Use `mise run ci:run` to run the workflow locally with the Xcode release
