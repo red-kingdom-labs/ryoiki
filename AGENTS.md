@@ -23,6 +23,13 @@ Prefer descriptive names that make each step self-explanatory.
 
 Respect the idioms and formatting conventions of the language in use.
 
+## GitHub Actions
+
+When editing workflows, use `mise run ci:lint` to check them with Arbitre.
+`mise run check` includes this step. Use `mise run ci:run` to exercise the
+CI workflow locally after reviewing the code and actions it will run.
+This task disables Arbitre’s sandbox so SwiftPM can use its own.
+
 ## Pull requests and commits
 
 Use descriptive, imperative pull request titles and commit subjects.
