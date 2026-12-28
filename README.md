@@ -17,7 +17,8 @@
   <a href="#one-project-two-workspaces">Workflow</a> ·
   <a href="#project-configuration">Configuration</a> ·
   <a href="#what-happens-to-my-data">Data and cleanup</a> ·
-  <a href="docs/roadmap.md">Roadmap</a>
+  <a href="docs/roadmap.md">Roadmap</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
 > [!NOTE]
@@ -48,10 +49,7 @@ mise run check
 `mise install` downloads [Arbitre](https://github.com/jdx/arbitre) and
 [ShellCheck](https://github.com/koalaman/shellcheck). The first install also
 builds [swift-format](https://github.com/swiftlang/swift-format) from source,
-which can take a few minutes. Mise maintains [`mise.lock`](mise.lock)
-automatically. When changing tool versions in [`mise.toml`](mise.toml), run
-`mise lock` to refresh download URLs and checksums, then commit both files.
-CI uses `mise install --locked`.
+which can take a few minutes.
 
 `mise run check` verifies Swift formatting, lint rules, and GitHub Actions
 workflows before building and running the tests. It exits nonzero
@@ -59,25 +57,16 @@ on failure, leaves source files unchanged, and runs without a VM or container
 service. The first build needs network access to fetch the dependencies
 pinned in [`Package.resolved`](Package.resolved).
 
-| Command | Action |
-| --- | --- |
-| `mise run build` | Build the debug CLI. |
-| `mise run lint` | Check `Package.swift`, `Sources`, and `Tests` with `swift-format lint --strict`. |
-| `mise run format` | Apply automatic fixes in place. Rerun `mise run check` to see any remaining violations. |
-| `mise run test` | Build and run the tests. |
-| `mise run ci:lint` | Lint GitHub Actions workflows with Arbitre and their shell scripts with ShellCheck. |
-| `mise run ci:run` | Run the [CI workflow locally](#continuous-integration) on a trusted checkout. |
-
-After building, try the executable directly.
+Once the checks pass, try the debug build.
 
 ```sh
 .build/debug/ryoiki --help
 .build/debug/ryoiki --version
 ```
 
-The tests import `RyoikiCore` and run the built executable. The CLI writes
-help and version information to stdout. Invalid commands print a diagnostic
-to stderr and exit with a nonzero status.
+The CLI writes help and version information to stdout. Invalid commands
+print a diagnostic to stderr and exit with a nonzero status. To rebuild
+the CLI after an edit, run `mise run build`.
 
 ### Continuous integration
 
@@ -85,25 +74,9 @@ to stderr and exit with a nonzero status.
 push to `main` on macOS. It runs the linters, builds the CLI, runs the
 tests, and smoke-tests the executable with `--help` and `--version`.
 
-Use `mise run ci:run` to run the workflow locally with the Xcode release
-in [`.xcode-version`](.xcode-version). Arbitre uses a copy of the working
-tree, including uncommitted changes. To simulate a pull request, run
-`mise run ci:run --event pull_request`.
-
-> [!WARNING]
-> Only run `ci:run` on code and actions you trust. The task disables
-> Arbitre’s sandbox because macOS blocks SwiftPM from starting its own
-> sandbox inside it. Workflow steps run with your user permissions.
-
-Keep tests that start a VM or require a running container service in a
-separate `RyoikiVirtualizationTests` target. The standard test task skips
-that target so local checks and CI can run without either prerequisite.
-
-To reproduce a CI failure in a clean checkout, remove the spaces around
-`=` in [the version declaration](Sources/RyoikiCore/Ryoiki.swift).
-`mise run lint` reports a `[Spacing]` error with the file and line number
-and exits nonzero. Run `mise run format` to fix it, then `mise run check`
-to confirm the checks pass.
+The [contribution guide](CONTRIBUTING.md) explains how to run individual
+checks, [reproduce CI locally](CONTRIBUTING.md#running-ci-locally), and
+prepare a change for review.
 
 ## One project, two workspaces
 
