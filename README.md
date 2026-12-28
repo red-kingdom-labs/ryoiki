@@ -26,20 +26,51 @@
 
 ## Build and test
 
-Building Ryoiki requires Swift 6.2 or later. The CLI targets macOS 26 or
-later. Run these commands from the repository root.
+Ryoiki targets macOS 26 or later. Local builds and tests use the active
+Swift toolchain. Install full Xcode with Swift 6.2 or later and the macOS
+26 SDK or later. Open Xcode to complete setup, then select that installation
+under **Settings → Locations → Command Line Tools**.
+
+[`.xcode-version`](.xcode-version) records the reference release for CI.
+To match it locally, use [Xcode 27.3](https://developer.apple.com/download/all/?q=Xcode%2027.3)
+on [macOS 26.6 or later](https://developer.apple.com/xcode/system-requirements).
+
+Install [mise](https://mise.jdx.dev/getting-started.html) 2026.10.18 or
+later (`brew install mise` with Homebrew). Review [`mise.toml`](mise.toml)
+and run these commands from the repository root.
 
 ```sh
-swift --version
-swift build
-.build/debug/ryoiki --help
-.build/debug/ryoiki --version
-swift test
+mise trust
+mise install
+mise run check
 ```
 
-The tests import `RyoikiCore` and run the built executable. They require
-no container service. The CLI writes help and version information to stdout.
-Invalid commands print a diagnostic to stderr and exit with a nonzero status.
+`mise install` builds [swift-format 604.0.0](https://github.com/swiftlang/swift-format/releases/tag/604.0.0)
+from source the first time, which can take a few minutes. Formatting and
+linting use this pinned release across Xcode versions.
+
+`mise run check` verifies formatting and lint rules, then builds and runs the
+tests. It exits nonzero on failure, leaves source files unchanged, and
+runs without a VM or container service. The first build needs network
+access to fetch the dependencies pinned in [`Package.resolved`](Package.resolved).
+
+| Command | Action |
+| --- | --- |
+| `mise run build` | Build the debug CLI. |
+| `mise run lint` | Check `Package.swift`, `Sources`, and `Tests` with `swift-format lint --strict`. |
+| `mise run format` | Apply automatic fixes in place. Rerun `mise run check` to see any remaining violations. |
+| `mise run test` | Build and run the tests. |
+
+After building, try the executable directly.
+
+```sh
+.build/debug/ryoiki --help
+.build/debug/ryoiki --version
+```
+
+The tests import `RyoikiCore` and run the built executable. The CLI writes
+help and version information to stdout. Invalid commands print a diagnostic
+to stderr and exit with a nonzero status.
 
 ## One project, two workspaces
 
