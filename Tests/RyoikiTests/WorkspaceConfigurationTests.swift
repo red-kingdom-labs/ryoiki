@@ -28,6 +28,10 @@ final class WorkspaceConfigurationTests {
     try configure(minimal)
   }
 
+  private func loadConfiguration(from directory: FilePath) throws -> WorkspaceConfiguration {
+    try WorkspaceConfiguration.load(from: directory, isRegistered: { _ in false })
+  }
+
   deinit {
     try? FileManager.default.removeItem(atPath: sandbox.string)
   }
@@ -40,7 +44,7 @@ final class WorkspaceConfigurationTests {
     _ key: String, from directory: FilePath? = nil, mentioning detail: String? = nil
   ) throws {
     let error = try #require(throws: WorkspaceConfigurationError.self) {
-      try WorkspaceConfiguration.load(from: directory ?? root)
+      try loadConfiguration(from: directory ?? root)
     }
     #expect(error.file == file)
     #expect(error.key == key)
@@ -57,13 +61,13 @@ final class WorkspaceConfigurationTests {
       atPath: alias.string, withDestinationPath: source.string
     )
 
-    let configuration = try WorkspaceConfiguration.load(from: root)
+    let configuration = try loadConfiguration(from: root)
     #expect(configuration.root == root)
     #expect(configuration.containerfile == containerfile)
     #expect(configuration.cpus == nil)
     #expect(configuration.memoryMiB == nil)
-    #expect(try WorkspaceConfiguration.load(from: source) == configuration)
-    #expect(try WorkspaceConfiguration.load(from: alias) == configuration)
+    #expect(try loadConfiguration(from: source) == configuration)
+    #expect(try loadConfiguration(from: alias) == configuration)
   }
 
   @Test func registeredWorkspaceWithConfigurationLoadsFromSubdirectory() throws {
@@ -81,7 +85,7 @@ final class WorkspaceConfigurationTests {
     let childFile = source.appending("ryoiki.toml")
     try "\(minimal)\ncpus = 0".write(toFile: childFile.string, atomically: false, encoding: .utf8)
     let error = try #require(throws: WorkspaceConfigurationError.self) {
-      try WorkspaceConfiguration.load(from: source)
+      try loadConfiguration(from: source)
     }
     #expect(error.file == childFile)
     #expect(error.key == "environment.cpus")
@@ -115,7 +119,7 @@ final class WorkspaceConfigurationTests {
       \(settings)
       """)
 
-    let configuration = try WorkspaceConfiguration.load(from: source)
+    let configuration = try loadConfiguration(from: source)
     #expect(configuration.root == root)
     #expect(configuration.containerfile == nested)
     #expect(configuration.cpus == cpus)
@@ -195,7 +199,7 @@ final class WorkspaceConfigurationTests {
   @Test func invalidMemoryEscapeIdentifiesTheKeyAndTheProblem() throws {
     try configure("\(minimal)\nmemory = \"2\\qGiB\"")
     let error = try #require(throws: WorkspaceConfigurationError.self) {
-      try WorkspaceConfiguration.load(from: source)
+      try loadConfiguration(from: source)
     }
     #expect(error.key == "environment.memory")
     #expect(error.description.contains("escape"))
@@ -228,7 +232,7 @@ final class WorkspaceConfigurationTests {
 
   private func expectSyntaxError(on line: Int, mentioning detail: String? = nil) throws {
     let error = try #require(throws: WorkspaceConfigurationError.self) {
-      try WorkspaceConfiguration.load(from: source)
+      try loadConfiguration(from: source)
     }
     #expect(error.file == file)
     #expect(error.key == nil)
@@ -243,7 +247,7 @@ final class WorkspaceConfigurationTests {
   @Test func invalidStringEscapeIdentifiesTheKeyAndTheProblem() throws {
     try configure(#"environment.containerfile = "dev\q""#)
     let error = try #require(throws: WorkspaceConfigurationError.self) {
-      try WorkspaceConfiguration.load(from: source)
+      try loadConfiguration(from: source)
     }
     #expect(error.key == "environment.containerfile")
     #expect(error.description.contains("escape"))
@@ -270,7 +274,7 @@ final class WorkspaceConfigurationTests {
     let target = root.appending("Containerfile..dev")
     try FileManager.default.moveItem(atPath: containerfile.string, toPath: target.string)
     try configure("environment.containerfile = 'Containerfile..dev'")
-    #expect(try WorkspaceConfiguration.load(from: source).containerfile == target)
+    #expect(try loadConfiguration(from: source).containerfile == target)
   }
 
   @Test(arguments: ["'", "\"", "'''", "\"\"\""])
@@ -285,7 +289,7 @@ final class WorkspaceConfigurationTests {
       "# \(punctuation)\n[environment]\ncontainerfile = \(delimiter)\(newline)\(encoded)\(delimiter)"
     )
 
-    #expect(try WorkspaceConfiguration.load(from: source).containerfile == target)
+    #expect(try loadConfiguration(from: source).containerfile == target)
   }
 
   @Test(arguments: [
@@ -326,7 +330,7 @@ final class WorkspaceConfigurationTests {
       atPath: link.string, withDestinationPath: "../Containerfile"
     )
     try configure("[environment]\ncontainerfile = 'src/build'")
-    #expect(try WorkspaceConfiguration.load(from: source).containerfile == containerfile)
+    #expect(try loadConfiguration(from: source).containerfile == containerfile)
   }
 
   @Test(arguments: ["link", "dir/Containerfile", "broken"])

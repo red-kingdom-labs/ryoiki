@@ -34,11 +34,9 @@ final class RegistryDatabaseTests {
     var handle: OpaquePointer?
     defer { sqlite3_close(handle) }
     try #require(sqlite3_open(file.string, &handle) == SQLITE_OK)
-    if persistWAL {
-      var persist: Int32 = 1
-      try #require(
-        sqlite3_file_control(handle, "main", SQLITE_FCNTL_PERSIST_WAL, &persist) == SQLITE_OK)
-    }
+    var persist: Int32 = persistWAL ? 1 : 0
+    try #require(
+      sqlite3_file_control(handle, "main", SQLITE_FCNTL_PERSIST_WAL, &persist) == SQLITE_OK)
     try #require(sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK)
   }
 
@@ -50,6 +48,112 @@ final class RegistryDatabaseTests {
       })
   }
 
+  private func staleWAL() throws -> Data {
+    let copy = sandbox.appending("previous.sqlite3")
+    try FileManager.default.copyItem(atPath: file.string, toPath: copy.string)
+    var handle: OpaquePointer?
+    try #require(sqlite3_open(copy.string, &handle) == SQLITE_OK)
+    defer { sqlite3_close(handle) }
+    let sql = """
+      PRAGMA journal_mode = WAL;
+      UPDATE environments SET active = 0;
+      UPDATE environments SET active = 1;
+      """
+    try #require(sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK)
+    return try Data(contentsOf: URL(filePath: copy.string + "-wal"))
+  }
+
+  @Test func staleWALCannotMaskRecordedDeletionInRollbackMode() throws {
+    let wal = try staleWAL()
+    try #require(!wal.isEmpty)
+    try registry.recordAdverseHistory(.deletion, for: owner.id)
+    #expect(try registry.lookup(at: owner.lastVerifiedPath) == .refuse(.adverseHistory(owner.id)))
+
+    try wal.write(to: URL(filePath: file.string + "-wal"))
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o600], ofItemAtPath: file.string + "-wal")
+    let before = try snapshot()
+    #expect(throws: RegistryError.self) { try registry.lookup(at: owner.lastVerifiedPath) }
+    #expect(try snapshot() == before)
+    #expect(throws: RegistryError.self) { try registry.record(id: owner.id) }
+    #expect(throws: RegistryError.self) { try registry.provision(at: owner.lastVerifiedPath) }
+    #expect(throws: RegistryError.self) {
+      try registry.recordAdverseHistory(.rollback, for: owner.id)
+    }
+    #expect(try snapshot() == before)
+  }
+
+  @Test func straySharedMemoryBlocksAccessBeforeSQLiteRuns() throws {
+    try Data([1, 2, 3]).write(to: URL(filePath: file.string + "-shm"))
+    try FileManager.default.setAttributes(
+      [.posixPermissions: 0o600], ofItemAtPath: file.string + "-shm")
+    let before = try snapshot()
+    #expect(throws: RegistryError.self) { try registry.lookup(at: owner.lastVerifiedPath) }
+    #expect(throws: RegistryError.self) { try registry.provision(at: owner.lastVerifiedPath) }
+    #expect(try snapshot() == before)
+  }
+
+  @Test func writersExcludeReadersBeforeFinalWorkspaceVerification() throws {
+    let db = try #require(try RegistryDatabase(directory: directory, access: .write))
+    var reader: OpaquePointer?
+    try #require(sqlite3_open_v2(file.string, &reader, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
+    defer { sqlite3_close(reader) }
+    let query = "SELECT * FROM environments"
+    try db.transaction {
+      try db.detach(id: owner.id)
+      #expect(sqlite3_exec(reader, query, nil, nil, nil) == SQLITE_BUSY)
+    }
+    #expect(sqlite3_exec(reader, query, nil, nil, nil) == SQLITE_OK)
+  }
+
+  @Test(arguments: [false, true])
+  func bindingRechecksConfigurationAfterWaitingForAReader(reconciling: Bool) async throws {
+    let path = sandbox.appending("next")
+    let files = FileManager.default
+    let store = registry
+    let original = owner
+    if reconciling {
+      try files.moveItem(atPath: original.lastVerifiedPath.string, toPath: path.string)
+    } else {
+      try files.copyItem(atPath: original.lastVerifiedPath.string, toPath: path.string)
+    }
+
+    // One reader holds the lock. A second reader sees SQLITE_BUSY as soon as the
+    // writer is waiting for exclusive access. This avoids timing the race with sleeps.
+    var blocker: OpaquePointer?
+    var observer: OpaquePointer?
+    defer {
+      sqlite3_close(observer)
+      sqlite3_close(blocker)
+    }
+    try #require(sqlite3_open(file.string, &blocker) == SQLITE_OK)
+    try #require(sqlite3_open(file.string, &observer) == SQLITE_OK)
+    let query = "SELECT * FROM environments"
+    try #require(sqlite3_exec(blocker, "BEGIN; " + query, nil, nil, nil) == SQLITE_OK)
+    let writer = Task.detached {
+      if reconciling { return try store.reconcile(original, at: path) }
+      return try store.provision(at: path)
+    }
+
+    let deadline = ContinuousClock.now + .seconds(2)
+    var result = SQLITE_OK
+    repeat {
+      await Task.yield()
+      result = sqlite3_exec(observer, query, nil, nil, nil)
+    } while result == SQLITE_OK && ContinuousClock.now < deadline
+    try #require(result == SQLITE_BUSY)
+    let config = path.appending("ryoiki.toml")
+    try files.removeItem(atPath: config.string)
+    if reconciling {
+      try files.createSymbolicLink(atPath: config.string, withDestinationPath: file.string)
+    }
+    try #require(sqlite3_exec(blocker, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
+    let error = try await #require(throws: RegistryError.self) { try await writer.value }
+    #expect(error.description.contains(config.string))
+    #expect(try store.record(id: original.id) == original)
+    #expect(try store.lookup(at: path) == (reconciling ? .reconcile(original) : .startFresh))
+  }
+
   @Test func futureSchemaIsNeitherMigratedNorOverwritten() throws {
     try execute("PRAGMA user_version = 2")
     let original = try snapshot()
@@ -58,10 +162,13 @@ final class RegistryDatabaseTests {
     #expect(try snapshot() == original)
   }
 
-  @Test func readOnlyLookupDoesNotModifySharedMemoryForUnexpectedWALRegistry() throws {
-    try execute("PRAGMA journal_mode = WAL; PRAGMA user_version = 1", persistWAL: true)
+  @Test(arguments: [false, true])
+  func unexpectedWALHeaderBlocksAccessWithOrWithoutSidecars(persistWAL: Bool) throws {
+    try execute("PRAGMA journal_mode = WAL; PRAGMA user_version = 1", persistWAL: persistWAL)
     let original = try snapshot()
+    try #require((original["registry.sqlite3-wal"] != nil) == persistWAL)
     #expect(throws: RegistryError.self) { try registry.record(id: owner.id) }
+    #expect(throws: RegistryError.self) { try registry.provision(at: owner.lastVerifiedPath) }
     #expect(try snapshot() == original)
   }
 

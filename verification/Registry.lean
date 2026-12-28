@@ -19,6 +19,7 @@ structure Observation where
   startup : Bool
   reliable : Bool := true
   formerClear : Bool := false
+  alternatePaths : List Nat := []
   deriving Lean.ToJson
 
 inductive Decision where
@@ -39,9 +40,13 @@ def policy (candidates : Registry) (conflict : Bool) (o : Observation) : Decisio
     else .reconcile
   | _ => .refuse
 
+-- The filesystem supplies other recorded names that still resolve to this entry.
+def conflictingClaim (o : Observation) (r : Record) : Bool :=
+  r.active && (r.path == o.path || o.alternatePaths.contains r.path) && r.pair != o.pair
+
 def decide (s : Registry) (o : Observation) : Decision :=
   policy (s.filter fun r => r.pair == o.pair)
-    (s.any fun r => r.active && r.path == o.path && r.pair != o.pair) o
+    (s.any (conflictingClaim o)) o
 
 theorem total_unique (s : Registry) (o : Observation) :
     ∃ d, decide s o = d ∧ ∀ other, decide s o = other → other = d :=
@@ -72,10 +77,11 @@ theorem adverse (r : Record) (c : Bool) (o : Observation) (h : r.adverse = true)
   simp [policy, h]
 
 theorem claimed_path (s : Registry) (o : Observation) (r : Record) (hr : r ∈ s)
-    (ha : r.active = true) (hp : r.path = o.path) (hd : r.pair ≠ o.pair) :
+    (ha : r.active = true) (hp : r.path = o.path ∨ r.path ∈ o.alternatePaths)
+    (hd : r.pair ≠ o.pair) :
     decide s o = .refuse := by
-  have conflict : s.any (fun x => x.active && x.path == o.path && x.pair != o.pair) = true :=
-    List.any_eq_true.mpr ⟨r, hr, by simp [ha, hp, hd]⟩
+  have conflict : s.any (conflictingClaim o) = true :=
+    List.any_eq_true.mpr ⟨r, hr, by simp [conflictingClaim, ha, hd, hp]⟩
   simp [_root_.decide, policy, conflict]
 
 -- Model the database's primary key and two uniqueness constraints. Detached rows
@@ -133,7 +139,10 @@ def main : IO Unit := do
     ([], root), ([], { root with reliable := false }), ([a], root),
     ([a], { root with reliable := false }), ([a], { root with startup := false }),
     ([{ a with startup := false }], root), ([{ a with active := false }], root),
-    ([a], moved), ([a], { moved with formerClear := false }),
+    ([a], moved), ([a], { moved with formerClear := false }), ([a], { moved with reliable := false }),
+    ([a], { moved with alternatePaths := [a.path] }),
+    ([a], { moved with pair := b.pair, alternatePaths := [a.path] }),
+    ([{ a with active := false }], { moved with pair := b.pair, alternatePaths := [a.path] }),
     ([a], { root with pair := b.pair }), ([a], { root with pair := (2, 21), path := 2 }),
     ([{ a with active := false }], { root with pair := b.pair }),
     ([{ a with adverse := true }], root), ([{ a with adverse := true }], moved),

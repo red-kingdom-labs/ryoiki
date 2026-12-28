@@ -23,7 +23,7 @@ struct Status: ParsableCommand {
     let registry = EnvironmentRegistry()
     let root = try WorkspaceDiscovery.findRoot(isRegistered: registry.isRegistered)
     let owner = try registry.lookup(at: root).automaticOwner(at: root)
-    print(root)
+    print(escapedDiagnostic(root.string))
     if let owner { print("Environment \(owner.id)") }
   }
 }
@@ -35,6 +35,6 @@ struct Validate: ParsableCommand {
 
   func run() throws {
     let workspace = try WorkspaceConfiguration.load()
-    print("Valid configuration at \(workspace.root).")
+    print("Valid configuration at \(escapedDiagnostic(workspace.root.string)).")
   }
 }

@@ -23,14 +23,12 @@ public struct EnvironmentRegistry: Sendable {
   }
 
   public func lookup(at root: FilePath) throws -> RegistryDecision {
-    let workspace = try OpenWorkspace(root)
     guard let db = try RegistryDatabase(directory: directory, access: .readOnly) else {
-      try workspace.verify()
-      return RegistryPolicy.decide(
-        records: [], observation: workspace.observation, formerLocationClear: false)
+      return .startFresh
     }
+    let workspace = try OpenWorkspace(root)
     return try db.transaction {
-      let decision = try decide(workspace.observation, in: db)
+      let decision = try decide(workspace, in: db)
       try workspace.verify()
       return decision
     }
@@ -61,10 +59,7 @@ public struct EnvironmentRegistry: Sendable {
     let workspace = try OpenWorkspace(root)
     let observation = workspace.observation
     guard observation.reliable else { throw RegistryRefusal.unreliableIdentity }
-    let configuration = observation.path.appending(WorkspaceDiscovery.configurationName)
-    guard try WorkspaceDiscovery.hasReadableRegularFile(at: configuration) else {
-      throw RegistryError("Missing configuration at \(configuration).")
-    }
+    try workspace.verifyConfiguration()
 
     let access: RegistryDatabase.Access = owner == nil ? .provision : .write
     guard let db = try RegistryDatabase(directory: directory, access: access) else {
@@ -72,10 +67,10 @@ public struct EnvironmentRegistry: Sendable {
     }
 
     return try db.transaction {
-      let decision = try decide(observation, in: db)
+      let decision = try decide(workspace, in: db)
       let record: EnvironmentRecord
       if let owner {
-        guard decision == .reconcile(owner), root == observation.path else {
+        guard decision == .reconcile(owner), root == workspace.resolvedPath else {
           throw RegistryError(
             "Cannot confirm environment \(owner.id) at \(root). Check status again.")
         }
@@ -88,6 +83,7 @@ public struct EnvironmentRegistry: Sendable {
         try db.insert(record)
       }
 
+      try workspace.verifyConfiguration()
       try workspace.verify()
       return record
     }
@@ -123,38 +119,57 @@ public struct EnvironmentRegistry: Sendable {
     }
   }
 
-  private func decide(
-    _ observation: WorkspaceObservation, in db: RegistryDatabase
-  ) throws -> RegistryDecision {
-    let records = try db.matches(observation)
-    let owner = records.first { $0.identity == observation.identity }
-    var clear = false
-    if let owner, owner.lastVerifiedPath != observation.path {
-      clear = try formerLocationClear(for: owner, in: db)
+  private func decide(_ workspace: OpenWorkspace, in db: RegistryDatabase) throws
+    -> RegistryDecision
+  {
+    let observation = workspace.observation
+    let records = try db.candidates(observation)
+    let aliases = try alternatePaths(in: records, for: workspace)
+    return try RegistryPolicy.decide(
+      records: records, observation: observation, alternatePaths: aliases
+    ) { owner in
+      try formerLocationClear(for: owner, workspace: workspace, in: db)
     }
-    return RegistryPolicy.decide(
-      records: records, observation: observation, formerLocationClear: clear)
+  }
+
+  private func alternatePaths(
+    in records: [EnvironmentRecord], for workspace: OpenWorkspace
+  ) throws -> Set<FilePath> {
+    let observation = workspace.observation
+    guard observation.reliable else { return [] }
+    var aliases: Set<FilePath> = []
+    for record in records where record.active && record.identity != observation.identity {
+      let path = record.lastVerifiedPath
+      if path != observation.path, try workspace.isAlternateSpelling(path) { aliases.insert(path) }
+    }
+    return aliases
   }
 
   private func formerLocationClear(
-    for owner: EnvironmentRecord, in db: RegistryDatabase
+    for owner: EnvironmentRecord, workspace: OpenWorkspace, in db: RegistryDatabase
   ) throws -> Bool {
     // The matching pair at the destination establishes that its volume is mounted.
     // ENOENT is evidence about the name alone. Never record deletion from this check.
     let path = owner.lastVerifiedPath
     var info = stat()
-    guard path.withPlatformString({ lstat($0, &info) }) == 0 else { return errno == ENOENT }
+    guard path.withPlatformString({ lstat($0, &info) }) == 0 else {
+      return errno == ENOENT || errno == ENOTDIR
+    }
     if info.st_mode & S_IFMT == S_IFREG { return true }
+    guard info.st_mode & S_IFMT == S_IFDIR else { return false }
+    if try workspace.isAlternateSpelling(path) { return true }
     guard let occupant = try? OpenWorkspace(path) else { return false }
     let current = occupant.observation
     guard current.reliable, current.identity != owner.identity else { return false }
 
-    let matches = try db.matches(current)
-    // Ignore the moving owner's reservation. Any other record must agree with the occupant.
-    let clear = matches.allSatisfy {
-      $0.id == owner.id
-        || ($0.identity == current.identity && $0.active && $0.lastVerifiedPath == current.path
-          && $0.adverseHistory.isEmpty)
+    let records = try db.candidates(current).filter { $0.id != owner.id && $0.active }
+    let aliases = try alternatePaths(in: records, for: occupant)
+    // Detached occupants no longer reserve either path. Active owners must agree
+    // with both the occupant and its location, even after a directory swap.
+    let clear = records.allSatisfy {
+      let samePath = $0.lastVerifiedPath == current.path || aliases.contains($0.lastVerifiedPath)
+      if $0.identity == current.identity { return samePath && $0.adverseHistory.isEmpty }
+      return !samePath
     }
     try occupant.verify()
     return clear

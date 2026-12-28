@@ -24,7 +24,18 @@ struct RegistryPolicyTests {
         observation: WorkspaceObservation(
           identity: observation.identity, path: observation.physicalPath,
           onStartupDataVolume: observation.startup, reliable: observation.reliable),
-        formerLocationClear: observation.formerClear)
+        alternatePaths: Set(observation.alternatePaths.map { FilePath("/root-\($0)") })
+      ) { owner in
+        #expect(observation.reliable)
+        #expect(owner.adverseHistory.isEmpty)
+        #expect(owner.lastVerifiedPath != observation.physicalPath)
+        #expect(
+          !records.contains {
+            $0.active && $0.identity != owner.identity
+              && $0.lastVerifiedPath == observation.physicalPath
+          })
+        return observation.formerClear
+      }
       let outcome: String
       switch decision {
       case .startFresh: outcome = "startFresh"
@@ -64,6 +75,7 @@ private struct Scenario: Decodable {
     let path: Int
     let startup: Bool
     let formerClear: Bool
+    let alternatePaths: [Int]
     let reliable: Bool
     var identity: WorkspaceIdentity { Scenario.identity(pair) }
     var physicalPath: FilePath { FilePath("/root-\(path)") }

@@ -13,26 +13,71 @@ final class RegistryDatabase {
   private let database: OpaquePointer
   private let access: Access
 
-  init?(directory: FilePath, access: Access) throws {
+  convenience init?(directory: FilePath, access: Access) throws {
     if access == .provision {
+      // Create the private leaf with its final permissions, even with concurrent callers.
       try FileManager.default.createDirectory(
-        atPath: directory.string, withIntermediateDirectories: true,
-        attributes: [.posixPermissions: 0o700])
-    }
-
-    guard try Self.privateItem(directory, type: S_IFDIR) != nil else { return nil }
-    let file = try WorkspaceDiscovery.physicalPath(of: directory).appending("registry.sqlite3")
-    if access == .provision {
-      // SQLite's default creation mode can allow group and other users to read the file.
-      let fd = file.withPlatformString { open($0, O_CREAT | O_EXCL | O_CLOEXEC, 0o600) }
-      if fd >= 0 {
-        close(fd)
-      } else if errno != EEXIST {
+        atPath: directory.removingLastComponent().string, withIntermediateDirectories: true)
+      if directory.withPlatformString({ mkdir($0, 0o700) }) != 0, errno != EEXIST {
         throw Errno(rawValue: errno)
       }
     }
-    guard let info = try Self.privateItem(file, type: S_IFREG) else { return nil }
 
+    guard try Self.privateItem(directory, type: S_IFDIR) != nil else { return nil }
+    let parent = try WorkspaceDiscovery.physicalPath(of: directory)
+    let file = parent.appending("registry.sqlite3")
+    // SQLite may replay a stray WAL even when the main file still has a rollback header.
+    try Self.rejectWAL(in: parent)
+    // Inspect the journal first. A concurrent initializer publishes a complete
+    // database before it can create a journal at the destination.
+    let journal = parent.appending("registry.sqlite3-journal")
+    let hasJournal = try Self.privateItem(journal, type: S_IFREG) != nil
+    let existing = try Self.privateItem(file, type: S_IFREG)
+    if let existing, existing.st_size > 0 {
+      try self.init(file: file, access: access, empty: false)
+      return
+    }
+
+    // A bare zero-byte file can remain after an interrupted older initializer.
+    guard !hasJournal else {
+      throw RegistryError("Cannot verify the incomplete registry at \(file).")
+    }
+    guard access == .provision else { return nil }
+    if existing == nil {
+      try Self.publishEmptyRegistry(in: parent, at: file)
+      guard let published = try Self.privateItem(file, type: S_IFREG), published.st_size > 0 else {
+        throw RegistryError("Cannot verify the initialized registry at \(file).")
+      }
+    }
+    try self.init(file: file, access: access, empty: existing?.st_size == 0)
+  }
+
+  private static func rejectWAL(in directory: FilePath) throws {
+    for name in ["registry.sqlite3-wal", "registry.sqlite3-shm"] {
+      let sidecar = directory.appending(name)
+      if try privateItem(sidecar, type: S_IFREG) != nil {
+        throw RegistryError("Unexpected SQLite sidecar at \(sidecar).")
+      }
+    }
+  }
+
+  // Publish a complete schema independently of the first binding. Another initializer
+  // can win the rename, but neither writer can overwrite a registry already in use.
+  private static func publishEmptyRegistry(in directory: FilePath, at file: FilePath) throws {
+    let temporary = directory.appending("\(UUID()).sqlite3")
+    let fd = temporary.withPlatformString { open($0, O_CREAT | O_EXCL | O_CLOEXEC, 0o600) }
+    guard fd >= 0 else { throw Errno(rawValue: errno) }
+    close(fd)
+    defer { _ = temporary.withPlatformString { unlink($0) } }
+
+    try RegistryDatabase(file: temporary, access: .provision, empty: true).transaction {}
+    let result = temporary.withPlatformString { source in
+      file.withPlatformString { renamex_np(source, $0, UInt32(RENAME_EXCL)) }
+    }
+    if result != 0, errno != EEXIST { throw Errno(rawValue: errno) }
+  }
+
+  private init(file: FilePath, access: Access, empty: Bool) throws {
     let flags = access == .readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE
     var handle: OpaquePointer?
     let status = file.withPlatformString {
@@ -42,7 +87,7 @@ final class RegistryDatabase {
       sqlite3_close(handle)
       throw RegistryError("Cannot open the environment registry at \(file).")
     }
-    if info.st_size > 0, !Self.usesRollbackJournal(handle) {
+    if !empty, !Self.usesRollbackJournal(handle) {
       sqlite3_close(handle)
       throw RegistryError("Invalid registry header or unsupported journal mode at \(file).")
     }
@@ -83,7 +128,9 @@ final class RegistryDatabase {
   }
 
   func transaction<T>(_ body: () throws -> T) throws -> T {
-    try execute(access == .readOnly ? "BEGIN" : "BEGIN IMMEDIATE")
+    // Wait for rollback-journal readers here, before checking the filesystem.
+    // A deferred upgrade at COMMIT could block after the final verification.
+    try execute(access == .readOnly ? "BEGIN" : "BEGIN EXCLUSIVE")
     do {
       let version = try scalar("PRAGMA user_version")
       if version == 0, access == .provision, try scalar("SELECT count(*) FROM sqlite_schema") == 0 {
@@ -124,11 +171,13 @@ final class RegistryDatabase {
     return records.first
   }
 
-  func matches(_ observation: WorkspaceObservation) throws -> [EnvironmentRecord] {
+  // A replacement volume can occupy a reserved name. Resolve active path claims
+  // against the current filesystem even when their recorded volume is different.
+  func candidates(_ observation: WorkspaceObservation) throws -> [EnvironmentRecord] {
     let identity = observation.identity
     return try select(
-      "(volume = ? AND file_id = ?) OR (active = 1 AND path = ?)",
-      [.bytes(identity.volumeID.uuid), .bytes(identity.fileID.bigEndian), .path(observation.path)])
+      "(volume = ? AND file_id = ?) OR active = 1",
+      [.bytes(identity.volumeID.uuid), .bytes(identity.fileID.bigEndian)])
   }
 
   func insert(_ record: EnvironmentRecord) throws {

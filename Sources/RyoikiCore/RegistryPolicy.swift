@@ -96,12 +96,15 @@ enum RegistryPolicy {
   /// Includes detached matches by identity. Only active records can reserve a path.
   static func decide(
     records: [EnvironmentRecord], observation: WorkspaceObservation,
-    formerLocationClear: Bool
-  ) -> RegistryDecision {
+    alternatePaths: Set<FilePath>, formerLocationClear: (EnvironmentRecord) throws -> Bool
+  ) rethrows -> RegistryDecision {
     guard observation.reliable else { return .refuse(.unreliableIdentity) }
 
     let matches = records.filter { $0.identity == observation.identity }
-    let claims = records.filter { $0.active && $0.lastVerifiedPath == observation.path }
+    let claims = records.filter {
+      $0.active
+        && ($0.lastVerifiedPath == observation.path || alternatePaths.contains($0.lastVerifiedPath))
+    }
     guard matches.count <= 1, claims.count <= 1 else { return .refuse(.conflictingOwners) }
 
     if let claim = claims.first, claim.identity != observation.identity {
@@ -112,7 +115,8 @@ enum RegistryPolicy {
     guard owner.adverseHistory.isEmpty else { return .refuse(.adverseHistory(owner.id)) }
 
     if owner.lastVerifiedPath != observation.path {
-      return formerLocationClear ? .reconcile(owner) : .refuse(.unverifiedFormerLocation(owner.id))
+      return try formerLocationClear(owner)
+        ? .reconcile(owner) : .refuse(.unverifiedFormerLocation(owner.id))
     }
 
     guard owner.active, owner.onStartupDataVolume, observation.onStartupDataVolume else {

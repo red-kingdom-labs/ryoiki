@@ -190,7 +190,8 @@ still runs on each startup to apply pending migrations.
 Run `ryoiki status` in a project or any subdirectory. It prints the absolute
 path of the nearest directory containing `ryoiki.toml`. Ryoiki resolves
 directory symlinks before walking up, so entering a project through a
-symlink gives the same result as entering it directly.
+symlink gives the same result as entering it directly. Both `status` and
+`validate` escape control characters so each printed path stays on one line.
 
 If the registry verifies an existing owner for automatic reuse, a second
 line shows `Environment` followed by its UUID. If a move or other change
@@ -206,7 +207,9 @@ diagnostic to stderr and exits nonzero.
 Discovery is read-only. It skips TOML validation and creates no files or
 environments. If a registered child loses its configuration, both
 `status` and `validate` stop there, even when the parent has a valid
-configuration.
+configuration. Without a registry, discovery can run on any filesystem.
+With a registry present, ownership checks require local APFS. If a check
+cannot establish ownership, discovery stops before selecting a parent.
 
 ## What happens to my data?
 
@@ -228,8 +231,11 @@ local APFS volumes, reusing data requires confirmation.
 
 An active path claim blocks a replacement until the previous owner is
 explicitly detached or its move is confirmed. The replacement then gets
-its own UUID on provisioning. If a directory’s identifiers reappear after
-a recorded deletion, Ryoiki refuses attachment even with confirmation.
+its own UUID on provisioning. This also applies to alternate spellings
+of the same name on case-insensitive APFS. A case-only rename of the
+original directory requires confirmation. If a directory’s identifiers
+reappear after a recorded deletion, Ryoiki refuses attachment even with
+confirmation.
 An absent path alone does not establish deletion.
 
 The planned lifecycle commands will apply these rules as follows.

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /// Keep untrusted paths, keys and parser messages on one terminal line.
-func escapedDiagnostic(_ text: String) -> String {
+package func escapedDiagnostic(_ text: String) -> String {
   var result = ""
   for scalar in text.unicodeScalars {
     switch scalar.properties.generalCategory {

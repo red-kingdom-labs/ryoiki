@@ -39,6 +39,211 @@ final class EnvironmentRegistryTests {
     try Data(contentsOf: URL(filePath: file.string))
   }
 
+  @Test(arguments: [false, true])
+  func replacementCannotBypassClaimByChangingCase(ofParent: Bool) throws {
+    let original = ofParent ? root.appending("child") : root
+    try configure(original)
+    let owner = try registry.provision(at: original)
+    let alternate = sandbox.appending("領域 PROJECT")
+    let replacement = ofParent ? alternate.appending("child") : alternate
+    let insensitive = files.fileExists(atPath: alternate.string)
+
+    try files.moveItem(atPath: root.string, toPath: moved.string)
+    try configure(replacement)
+    if insensitive {
+      #expect(try registry.lookup(at: replacement) == .refuse(.claimedPath(owner.id)))
+      #expect(throws: RegistryError.self) { try registry.provision(at: replacement) }
+      try files.removeItem(atPath: replacement.appending("ryoiki.toml").string)
+      #expect(throws: RegistryError.self) {
+        try WorkspaceDiscovery.findRoot(from: replacement, isRegistered: registry.isRegistered)
+      }
+      try configure(replacement)
+      try registry.detach(owner)
+    }
+    #expect(try registry.lookup(at: replacement) == .startFresh)
+    #expect(try registry.provision(at: replacement).id != owner.id)
+  }
+
+  @Test(arguments: [false, true])
+  func caseOnlyRenameCanBeConfirmed(ofParent: Bool) throws {
+    let original = ofParent ? root.appending("child") : root
+    try configure(original)
+    let owner = try registry.provision(at: original)
+    let alternate = sandbox.appending("領域 PROJECT")
+    let renamed = ofParent ? alternate.appending("child") : alternate
+    try #require(rename(root.string, alternate.string) == 0)
+
+    #expect(try registry.lookup(at: renamed) == .reconcile(owner))
+    #expect(throws: RegistryError.self) { try registry.provision(at: renamed) }
+    try registry.detach(owner)
+    let detached = try #require(try registry.record(id: owner.id))
+    #expect(try registry.lookup(at: renamed) == .reconcile(detached))
+    let confirmed = try registry.reconcile(detached, at: renamed)
+    #expect(confirmed.id == owner.id)
+    #expect(confirmed.lastVerifiedPath == renamed)
+    #expect(try registry.lookup(at: renamed) == .reuse(confirmed))
+  }
+
+  @Test func startupVolumeSpellingSharesTheSameClaim() throws {
+    let alternate = FilePath("/System/Volumes/Data" + root.string)
+    try #require(files.fileExists(atPath: alternate.string))
+    let owner = try registry.provision(at: root)
+    #expect(try registry.lookup(at: alternate) == .reuse(owner))
+
+    try files.moveItem(atPath: root.string, toPath: moved.string)
+    try configure(root)
+    #expect(try registry.lookup(at: alternate) == .refuse(.claimedPath(owner.id)))
+    #expect(throws: RegistryError.self) { try registry.provision(at: alternate) }
+    try registry.detach(owner)
+    let replacement = try registry.provision(at: alternate)
+    #expect(replacement.lastVerifiedPath == root)
+    #expect(try registry.lookup(at: root) == .reuse(replacement))
+  }
+
+  @Test func equivalentUnicodeNamesReserveTheSameEntryEvenAcrossVolumeChanges() throws {
+    let composed = sandbox.appending("caf\u{e9}")
+    let decomposed = sandbox.appending("cafe\u{301}")
+    try #require(mkdir(composed.string, 0o700) == 0)
+    try configure(composed)
+    let path = try OpenWorkspace(composed).observation.path
+    let alternate = path == composed ? decomposed : composed
+    try #require(path != alternate)
+    try #require(files.fileExists(atPath: alternate.string))
+
+    // Simulate an active reservation recorded on a previously mounted volume.
+    let record = WorkspaceObservation(
+      identity: WorkspaceIdentity(volumeID: UUID(), fileID: 42),
+      path: alternate, onStartupDataVolume: false, reliable: true
+    ).binding(id: UUID())
+    let db = try #require(try RegistryDatabase(directory: directory, access: .provision))
+    try db.transaction { try db.insert(record) }
+    #expect(try registry.lookup(at: composed) == .refuse(.claimedPath(record.id)))
+    #expect(throws: RegistryError.self) { try registry.provision(at: composed) }
+    try registry.detach(record)
+    #expect(try registry.lookup(at: composed) == .startFresh)
+  }
+
+  @Test func symlinkedFormerAncestorIsNotACaseOnlyRename() throws {
+    let child = root.appending("child")
+    try configure(child)
+    let owner = try registry.provision(at: child)
+    try files.moveItem(atPath: root.string, toPath: moved.string)
+    try files.createSymbolicLink(atPath: root.string, withDestinationPath: moved.string)
+    let destination = moved.appending("child")
+    #expect(try registry.lookup(at: destination) == .refuse(.unverifiedFormerLocation(owner.id)))
+    #expect(throws: RegistryError.self) { try registry.reconcile(owner, at: destination) }
+  }
+
+  @Test func regularFileReplacingFormerAncestorLeavesOldNameAbsent() throws {
+    let child = root.appending("child")
+    try configure(child)
+    let owner = try registry.provision(at: child)
+    try files.moveItem(atPath: root.string, toPath: moved.string)
+    try "".write(toFile: root.string, atomically: false, encoding: .utf8)
+    #expect(try registry.lookup(at: moved.appending("child")) == .reconcile(owner))
+  }
+
+  @Test func detachedSwapCanBeExplicitlyResolved() throws {
+    try configure(moved)
+    let a = try registry.provision(at: root)
+    let b = try registry.provision(at: moved)
+    try #require(renamex_np(root.string, moved.string, UInt32(RENAME_SWAP)) == 0)
+
+    try registry.detach(a)
+    #expect(try registry.lookup(at: moved) == .refuse(.conflictingOwners))
+    try registry.detach(b)
+    let detachedA = try #require(try registry.record(id: a.id))
+    let detachedB = try #require(try registry.record(id: b.id))
+    #expect(try registry.lookup(at: root) == .reconcile(detachedB))
+    #expect(try registry.lookup(at: moved) == .reconcile(detachedA))
+    #expect(try registry.reconcile(detachedA, at: moved).id == a.id)
+    #expect(try registry.reconcile(detachedB, at: root).id == b.id)
+  }
+
+  @Test func unregisteredDiscoverySkipsIdentityChecksOnUnsupportedVolumes() throws {
+    #expect(try !registry.isRegistered("/dev"))
+    #expect(try registry.lookup(at: "/dev") == .startFresh)
+    #expect(!files.fileExists(atPath: directory.string))
+    _ = try registry.provision(at: root)
+    #expect(throws: RegistryError.self) { try registry.isRegistered("/dev") }
+  }
+
+  @Test(.enabled(if: geteuid() != 0))
+  func searchableDirectoriesDoNotRequireListingPermission() throws {
+    let child = root.appending("src")
+    try files.createDirectory(atPath: child.string, withIntermediateDirectories: false)
+    try files.setAttributes([.posixPermissions: 0o111], ofItemAtPath: child.string)
+    defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: child.string) }
+
+    #expect(
+      try WorkspaceDiscovery.findRoot(from: child, isRegistered: registry.isRegistered) == root)
+    let owner = try registry.provision(at: root)
+    #expect(
+      try WorkspaceDiscovery.findRoot(from: child, isRegistered: registry.isRegistered) == root)
+    #expect(try registry.lookup(at: root) == .reuse(owner))
+  }
+
+  @Test func firstRegistrationRollbackDoesNotBreakUnrelatedLookups() throws {
+    struct Interrupted: Error {}
+    let db = try #require(try RegistryDatabase(directory: directory, access: .provision))
+    #expect(throws: Interrupted.self) {
+      try db.transaction { throw Interrupted() }
+    }
+
+    #expect(try !databaseBytes().isEmpty)
+    #expect(try registry.lookup(at: root) == .startFresh)
+    #expect(try registry.record(id: UUID()) == nil)
+    #expect(try !registry.isRegistered(root))
+    let owner = try registry.provision(at: root)
+    #expect(try registry.lookup(at: root) == .reuse(owner))
+  }
+
+  @Test func legacyEmptyFileRemainsUntouchedUntilProvisioning() throws {
+    try #require(mkdir(directory.string, 0o700) == 0)
+    try #require(
+      files.createFile(
+        atPath: file.string, contents: Data(), attributes: [.posixPermissions: 0o600]))
+    #expect(try registry.lookup(at: root) == .startFresh)
+    #expect(try registry.record(id: UUID()) == nil)
+    #expect(try databaseBytes().isEmpty)
+    let owner = try registry.provision(at: root)
+    #expect(try registry.lookup(at: root) == .reuse(owner))
+  }
+
+  @Test(arguments: ["-journal", "-wal", "-shm"], [false, true])
+  func orphanedSidecarsPreventInitialization(suffix: String, emptyMain: Bool) throws {
+    try #require(mkdir(directory.string, 0o700) == 0)
+    if emptyMain {
+      try #require(
+        files.createFile(
+          atPath: file.string, contents: Data(), attributes: [.posixPermissions: 0o600]))
+    }
+    let sidecar = file.string + suffix
+    let contents = Data([1, 2, 3])
+    try #require(
+      files.createFile(atPath: sidecar, contents: contents, attributes: [.posixPermissions: 0o600]))
+    #expect(throws: RegistryError.self) { try registry.lookup(at: root) }
+    #expect(throws: RegistryError.self) { try registry.provision(at: root) }
+    #expect(try Data(contentsOf: URL(filePath: sidecar)) == contents)
+    #expect(files.fileExists(atPath: file.string) == emptyMain)
+    if emptyMain { #expect(try databaseBytes().isEmpty) }
+  }
+
+  @Test func racingFirstProvisionsReturnOneOwner() async throws {
+    let path = root
+    let store = registry
+    let ids = try await withThrowingTaskGroup(of: UUID.self) { group in
+      for _ in 0..<8 {
+        group.addTask { try store.provision(at: path).id }
+      }
+      var ids = Set<UUID>()
+      for try await id in group { ids.insert(id) }
+      return ids
+    }
+    #expect(ids.count == 1)
+    #expect(try files.contentsOfDirectory(atPath: directory.string) == ["registry.sqlite3"])
+  }
+
   @Test func onlyProvisioningCreatesPrivateStateAndReopeningPreservesIt() throws {
     #expect(try registry.lookup(at: root) == .startFresh)
     #expect(try registry.record(id: UUID()) == nil)

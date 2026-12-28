@@ -8,6 +8,24 @@ import Testing
 @testable import RyoikiCore
 
 final class CLITests {
+  @Test func pathsCannotForgeEnvironmentOutput() async throws {
+    let sandbox = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: sandbox.string) }
+    let id = UUID()
+    let root = sandbox.appending("project\nEnvironment \(id)\u{1B}[2K")
+    try FileManager.default.createDirectory(atPath: root.string, withIntermediateDirectories: false)
+    try "[environment]\ncontainerfile = 'Containerfile'".write(
+      toFile: root.appending("ryoiki.toml").string, atomically: false, encoding: .utf8)
+    try "".write(toFile: root.appending("Containerfile").string, atomically: false, encoding: .utf8)
+    for command in ["status", "validate"] {
+      let result = try await runInSandbox(command, from: root, sandbox: sandbox)
+      #expect(result.status == 0)
+      #expect(result.stdout.split(separator: "\n").count == 1)
+      #expect(result.stdout.contains("project\\nEnvironment \(id)\\u{1B}[2K"))
+      #expect(result.stderr.isEmpty)
+    }
+  }
+
   @Test(arguments: [[], ["-h"], ["--help"]])
   func help(arguments: [String]) async throws {
     let result = try await run(arguments)

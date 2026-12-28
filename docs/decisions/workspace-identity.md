@@ -40,7 +40,13 @@ check for competing claims by both pair and path. Never use the ID of
 
 Initially support local APFS volumes that report all three capabilities
 above at registration and lookup. Verify the actual volume holding the
-root, even beneath a familiar path.
+root, even beneath a familiar path. Read the volume attributes from the
+open directory and check other local APFS mounts for a duplicate UUID.
+Retry the mount list once if a mount disappears. For a volume mounted
+under an unsearchable directory, use Disk Arbitration to check its device
+UUID. A snapshot can have a different UUID from its backing volume, so
+this fallback is restricted to ordinary volume devices. If identification
+still fails, report the mount and stop.
 
 Limit automatic reuse to the startup Data volume. This assumes that the
 Mac's writable system data and private registry share one continuous
@@ -62,7 +68,10 @@ For a suspected move, check the former location. A missing name alone
 cannot distinguish a move from deletion. Verify that the expected volume
 is present and the old name is absent or has a different, nonconflicting
 occupant. An inaccessible location, an offline volume, or a second live
-root claiming the pair blocks reconciliation.
+root claiming the pair blocks reconciliation. A case-only rename can leave
+the old spelling usable. If both names open the same directory without
+following symlinks and give the same descriptor path, allow confirmation
+of the rename. A symlink left at the former path cannot establish this.
 
 ### Replacement and deletion
 
@@ -72,6 +81,10 @@ move. Then provision the replacement separately with a new UUID. Combining
 detachment with provisioning would allow a request for a new workspace to
 change an unrelated owner's binding. Keep the old record discoverable by
 UUID for recovery or cleanup.
+
+After a swap, resolve live use and detach both owners before reconciling
+each directory at its new path. A detached record still owns its pair
+and history, but no longer reserves a path.
 
 **Refuse a pair that reappears after a recorded deletion**, even if the
 path matches and the user offers to reconcile. The pair now suggests
@@ -95,13 +108,19 @@ and mistakes copies for their source.
   BLOB, and the last verified path bytes. Avoid global case folding.
   Record whether the binding was verified on the startup Data volume
   and whether it remains active. Reserve a pair across both active and
-  detached records. A unique index reserves a path only while active.
+  detached records. A unique index reserves the exact path bytes only
+  while active. Use `F_GETPATH` on the open directory to unify startup
+  Data volume paths. Check other active claims against the filesystem
+  inside the transaction so equivalent names cannot bypass a reservation,
+  including after a volume change. Case-sensitive volumes can still
+  distinguish names that differ only in case.
 - Lookup stays read-only. A missing configuration at a registered root or
   an uncertain lookup must stop discovery before it selects a parent.
   Only explicit provisioning or reconciliation can establish a binding.
-  Recheck both indexes in a transaction, keep the root open and verify the
-  path still names that directory immediately before use. Roll back on
-  disagreement. A database transaction cannot prevent a filesystem rename.
+  Without a registry there are no claims to check. Otherwise, keep the root
+  open with search permission, recheck both indexes in a transaction and
+  verify the path still names that directory immediately before use. Roll
+  back on disagreement. A database transaction cannot prevent a filesystem rename.
 - Distinguish losing sight of a directory from observing its deletion.
   Record evidence of deletion, rollback, or ID reuse so a later match
   cannot silently clear it. An **undetected** rollback or
@@ -115,14 +134,22 @@ and mistakes copies for their source.
 SQLite's rollback journal. The private user directory has mode `0700`
 and the database has mode `0600`. Read-only connections never create
 the directory, initialize the schema or recover an interrupted write.
-They reject unexpected journal formats before querying because SQLite
-can update shared memory even from a read-only WAL connection. If a
-rollback journal needs recovery, lookup fails until a writer can recover it.
+Every connection rejects a WAL header or stray `-wal` or `-shm` files
+before querying. SQLite can replay a stale WAL beside a rollback-mode
+database and update shared memory even from a read-only connection.
+If a rollback journal needs recovery, lookup fails until a writer can
+recover it.
 
 Only [explicit provisioning](../../Sources/RyoikiCore/EnvironmentRegistry.swift)
-can initialize an empty registry. Binding changes take a write transaction
-before looking up both claims. Reconciliation and detachment check the
-record the caller confirmed. Resolving live use remains the caller's
+can initialize an empty registry. Publish a complete schema with an atomic,
+exclusive rename before attempting the first binding. A failed binding
+leaves a readable empty registry. Treat a legacy zero-byte file as absent
+only when no journal or sidecars exist.
+
+Binding changes use `BEGIN EXCLUSIVE` to wait for other readers before
+checking claims. Before commit, recheck the readable regular configuration
+relative to the open root and verify the root again. Reconciliation and
+detachment check the record the caller confirmed. Resolving live use remains the caller's
 responsibility. Neither operation creates containers or modifies source files.
 
 ## macOS probe
@@ -209,7 +236,8 @@ with another process.
 The [Lean 4 model](../../verification/Registry.lean) checks the decision
 policy and the four registry transitions. IDs and path bytes are represented
 by numbers because the policy only compares them for equality. The model
-takes filesystem reliability and the former-location check as inputs. It
+takes filesystem reliability, alternate path spellings established by
+the filesystem and the former-location check as inputs. It
 assumes that transactions are atomic and that the database enforces its
 uniqueness constraints.
 
@@ -250,9 +278,9 @@ detachment, reconciliation and recording deletion on a real SQLite registry.
   whenever the former-location check is blocked.
 - **Adverse history memory:** Any matching record with recorded
   deletion, rollback, or ID reuse produces `refuse`.
-- **Swap safety:** Whenever the observed pair matches one record and
-  the observed path has a different active owner, the result is
-  `refuse` (neither path wins).
+- **Active claims and swaps** prevent attachment when a different pair
+  owns the observed path or a verified alternate spelling. This applies
+  even when the observed pair has no matching record.
 - **Determinism and totality:** Every valid observation maps to exactly
   one unambiguous decision without overlapping branches.
 - **Registry uniqueness invariant:** Every mutating transition preserves
