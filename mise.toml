@@ -3,19 +3,33 @@
 
 min_version = "2026.10.18"
 
+[settings]
+lockfile = true
+lockfile_platforms = ["macos-arm64"]
+
 [tools]
+"github:jdx/arbitre" = "3.2.0"
+shellcheck = "0.11.0"
 "spm:swiftlang/swift-format" = "604.0.0"
 
 [vars]
 swift_sources = "Package.swift Sources Tests"
 
 [tasks.check]
-description = "Verify formatting and lint rules, then run the tests"
-depends = ["lint", "test"]
+description = "Check Swift formatting, lint rules, and GitHub Actions, then run the tests"
+depends = ["lint", "ci:lint", "test"]
 
 [tasks.build]
 description = "Build the debug CLI"
 run = "swift build --force-resolved-versions"
+
+[tasks."ci:lint"]
+description = "Lint GitHub Actions workflows with Arbitre and ShellCheck"
+run = "arbitre --shellcheck=shellcheck .github/workflows/*.y*ml"
+
+[tasks."ci:run"]
+description = "Run the trusted CI workflow locally without Arbitre's sandbox"
+run = "arbitre run --sandbox=off ci"
 
 [tasks.format]
 description = "Format Swift files in place"
@@ -26,6 +40,6 @@ description = "Check Swift formatting and lint rules without editing files"
 run = "swift-format lint --strict --recursive {{vars.swift_sources}}"
 
 [tasks.test]
-description = "Build and run the tests"
-wait_for = ["lint"]
-run = "swift test --force-resolved-versions"
+description = "Build and run tests that do not require live virtualization"
+wait_for = ["lint", "ci:lint"]
+run = "swift test --force-resolved-versions --skip '^RyoikiVirtualizationTests[.]'"

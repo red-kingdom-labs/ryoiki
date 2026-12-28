@@ -26,10 +26,10 @@
 
 ## Build and test
 
-Ryoiki targets macOS 26 or later. Local builds and tests use the active
-Swift toolchain. Install full Xcode with Swift 6.2 or later and the macOS
-26 SDK or later. Open Xcode to complete setup, then select that installation
-under **Settings → Locations → Command Line Tools**.
+Ryoiki targets Apple silicon Macs running macOS 26 or later. Local builds
+and tests use the active Swift toolchain. Install full Xcode with Swift 6.2
+or later and the macOS 26 SDK or later. Open Xcode to complete setup, then
+select that installation under **Settings → Locations → Command Line Tools**.
 
 [`.xcode-version`](.xcode-version) records the reference release for CI.
 To match it locally, use [Xcode 27.3](https://developer.apple.com/download/all/?q=Xcode%2027.3)
@@ -45,14 +45,19 @@ mise install
 mise run check
 ```
 
-`mise install` builds [swift-format 604.0.0](https://github.com/swiftlang/swift-format/releases/tag/604.0.0)
-from source the first time, which can take a few minutes. Formatting and
-linting use this pinned release across Xcode versions.
+`mise install` downloads [Arbitre](https://github.com/jdx/arbitre) and
+[ShellCheck](https://github.com/koalaman/shellcheck). The first install also
+builds [swift-format](https://github.com/swiftlang/swift-format) from source,
+which can take a few minutes. Mise maintains [`mise.lock`](mise.lock)
+automatically. When changing tool versions in [`mise.toml`](mise.toml), run
+`mise lock` to refresh download URLs and checksums, then commit both files.
+CI uses `mise install --locked`.
 
-`mise run check` verifies formatting and lint rules, then builds and runs the
-tests. It exits nonzero on failure, leaves source files unchanged, and
-runs without a VM or container service. The first build needs network
-access to fetch the dependencies pinned in [`Package.resolved`](Package.resolved).
+`mise run check` verifies Swift formatting, lint rules, and GitHub Actions
+workflows before building and running the tests. It exits nonzero
+on failure, leaves source files unchanged, and runs without a VM or container
+service. The first build needs network access to fetch the dependencies
+pinned in [`Package.resolved`](Package.resolved).
 
 | Command | Action |
 | --- | --- |
@@ -60,6 +65,8 @@ access to fetch the dependencies pinned in [`Package.resolved`](Package.resolved
 | `mise run lint` | Check `Package.swift`, `Sources`, and `Tests` with `swift-format lint --strict`. |
 | `mise run format` | Apply automatic fixes in place. Rerun `mise run check` to see any remaining violations. |
 | `mise run test` | Build and run the tests. |
+| `mise run ci:lint` | Lint GitHub Actions workflows with Arbitre and their shell scripts with ShellCheck. |
+| `mise run ci:run` | Run the [CI workflow locally](#continuous-integration) on a trusted checkout. |
 
 After building, try the executable directly.
 
@@ -71,6 +78,32 @@ After building, try the executable directly.
 The tests import `RyoikiCore` and run the built executable. The CLI writes
 help and version information to stdout. Invalid commands print a diagnostic
 to stderr and exit with a nonzero status.
+
+### Continuous integration
+
+[GitHub Actions](.github/workflows/ci.yml) checks every pull request and
+push to `main` on macOS. It runs the linters, builds the CLI, runs the
+tests, and smoke-tests the executable with `--help` and `--version`.
+
+Use `mise run ci:run` to run the workflow locally with the Xcode release
+in [`.xcode-version`](.xcode-version). Arbitre uses a copy of the working
+tree, including uncommitted changes. To simulate a pull request, run
+`mise run ci:run --event pull_request`.
+
+> [!WARNING]
+> Only run `ci:run` on code and actions you trust. The task disables
+> Arbitre’s sandbox because macOS blocks SwiftPM from starting its own
+> sandbox inside it. Workflow steps run with your user permissions.
+
+Keep tests that start a VM or require a running container service in a
+separate `RyoikiVirtualizationTests` target. The standard test task skips
+that target so local checks and CI can run without either prerequisite.
+
+To reproduce a CI failure in a clean checkout, remove the spaces around
+`=` in [the version declaration](Sources/RyoikiCore/Ryoiki.swift).
+`mise run lint` reports a `[Spacing]` error with the file and line number
+and exits nonzero. Run `mise run format` to fix it, then `mise run check`
+to confirm the checks pass.
 
 ## One project, two workspaces
 

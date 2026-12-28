@@ -1,0 +1,72 @@
+# Copyright 2026 Red Kingdom Labs LLC
+# SPDX-License-Identifier: Apache-2.0
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: macOS checks
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode
+        run: |
+          version=$(cat .xcode-version)
+          developer_dir="/Applications/Xcode_${version}.app/Contents/Developer"
+          if [[ -d "$developer_dir" ]]; then
+            export DEVELOPER_DIR="$developer_dir"
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          fi
+
+          actual=$(xcodebuild -version)
+          echo "$actual"
+          if ! grep -Fxq "Xcode $version" <<< "$actual"; then
+            echo "::error::Expected Xcode $version from .xcode-version"
+            exit 1
+          fi
+
+          swift --version
+
+      - name: Install mise and development tools
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+        with:
+          version: 2026.10.18
+          install_args: --locked
+          cache_key_prefix: mise-${{ hashFiles('.xcode-version') }}
+
+      - name: Lint GitHub Actions workflows
+        run: mise run ci:lint
+
+      - name: Check Swift formatting and lint rules
+        run: mise run lint
+
+      - name: Build the CLI
+        run: mise run build
+
+      - name: Run tests
+        run: mise run test
+
+      - name: Smoke-test the CLI
+        run: |
+          .build/debug/ryoiki --help
+          .build/debug/ryoiki --version
