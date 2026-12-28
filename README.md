@@ -36,7 +36,7 @@ select that installation under **Settings → Locations → Command Line Tools**
 To match it locally, use [Xcode 27.3](https://developer.apple.com/download/all/?q=Xcode%2027.3)
 on [macOS 26.6 or later](https://developer.apple.com/xcode/system-requirements).
 
-Install [mise](https://mise.jdx.dev/getting-started.html) 2026.10.18 or
+Install [mise](https://mise.jdx.dev/getting-started.html) 2026.12.2 or
 later (`brew install mise` with Homebrew). Review [`mise.toml`](mise.toml)
 and run these commands from the repository root.
 
