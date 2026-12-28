@@ -75,15 +75,17 @@ public enum WorkspaceDiscoveryError: Error, Equatable, CustomStringConvertible {
   case inaccessible(FilePath, Errno)
 
   public var description: String {
-    switch self {
-    case .notFound(let start):
-      "No workspace found. Expected ryoiki.toml in \(start) or one of its parents."
-    case .missingConfiguration(let root):
-      "Registered workspace at \(root) is missing ryoiki.toml."
-    case .notRegularFile(let path):
-      "Expected a regular file at \(path)."
-    case .inaccessible(let path, let error):
-      "Cannot access \(path) (\(error))."
-    }
+    let message =
+      switch self {
+      case .notFound(let start):
+        "No workspace found. Expected ryoiki.toml in \(start) or one of its parents."
+      case .missingConfiguration(let root):
+        "Registered workspace at \(root) is missing ryoiki.toml."
+      case .notRegularFile(let path):
+        "Expected a regular file at \(path)."
+      case .inaccessible(let path, let error):
+        "Cannot access \(path) (\(error))."
+      }
+    return escapedDiagnostic(message)
   }
 }

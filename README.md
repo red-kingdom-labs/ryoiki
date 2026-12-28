@@ -143,8 +143,10 @@ Validation doesn't check the capacity of the current Mac.
 Unknown keys or tables, missing settings, wrong types, and file errors
 cause `validate` to exit nonzero. The diagnostic on stderr names the
 configuration file and the relevant key. For malformed TOML, it includes
-the parser's diagnostic and line number when available. An invalid child
-configuration always stops validation, even if its parent is valid.
+the line number. Ryoiki escapes control characters in diagnostics and
+limits nesting to 64 levels across arrays, inline tables, and dotted
+keys. An invalid child configuration always stops validation, even if its
+parent is valid.
 
 ### Proposed services and hooks
 

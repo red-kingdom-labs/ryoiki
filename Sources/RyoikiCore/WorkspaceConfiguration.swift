@@ -135,36 +135,7 @@ public struct WorkspaceConfiguration: Equatable, Sendable {
       )
     }
 
-    do {
-      return try TOMLTable(source: data)
-    } catch {
-      let message = "Invalid TOML. \(describe(error, in: data))"
-      throw WorkspaceConfigurationError(file: file, key: nil, message: message)
-    }
-  }
-
-  private static func describe(_ error: TOMLError, in data: Data) -> String {
-    let message = error.description
-    guard !message.hasPrefix("(Line ") else { return message }
-
-    // TOMLDecoder omits the line for bad UTF-8 and escapes in quoted keys.
-    // Find the first line that reproduces the error, preserving multiline context.
-    let newlines = data.indices.filter { data[$0] == 0x0A }
-    var lower = 0
-    var upper = newlines.count
-    while lower < upper {
-      let middle = (lower + upper) / 2
-      do {
-        _ = try TOMLTable(source: data[...newlines[middle]])
-      } catch {
-        if error.description == message {
-          upper = middle
-          continue
-        }
-      }
-      lower = middle + 1
-    }
-    return "(Line \(lower + 1)) \(message)"
+    return try WorkspaceTOML.parse(data, at: file)
   }
 
   private static func resolveContainerfile(
@@ -214,6 +185,6 @@ public struct WorkspaceConfigurationError: Error, Equatable, CustomStringConvert
 
   public var description: String {
     let location = key.map { "\(file): \($0)" } ?? file.string
-    return "\(location): \(message)"
+    return escapedDiagnostic("\(location): \(message)")
   }
 }
