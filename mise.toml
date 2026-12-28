@@ -1,0 +1,31 @@
+# Copyright 2026 Red Kingdom Labs LLC
+# SPDX-License-Identifier: Apache-2.0
+
+min_version = "2026.10.18"
+
+[tools]
+"spm:swiftlang/swift-format" = "604.0.0"
+
+[vars]
+swift_sources = "Package.swift Sources Tests"
+
+[tasks.check]
+description = "Verify formatting and lint rules, then run the tests"
+depends = ["lint", "test"]
+
+[tasks.build]
+description = "Build the debug CLI"
+run = "swift build --force-resolved-versions"
+
+[tasks.format]
+description = "Format Swift files in place"
+run = "swift-format format --in-place --recursive {{vars.swift_sources}}"
+
+[tasks.lint]
+description = "Check Swift formatting and lint rules without editing files"
+run = "swift-format lint --strict --recursive {{vars.swift_sources}}"
+
+[tasks.test]
+description = "Build and run the tests"
+wait_for = ["lint"]
+run = "swift test --force-resolved-versions"
