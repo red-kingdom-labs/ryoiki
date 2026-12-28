@@ -22,8 +22,8 @@
 </p>
 
 > [!NOTE]
-> The CLI currently supports help and version reporting. The workspace
-> commands and configuration below describe the proposed interface.
+> The CLI supports `--help`, `--version`, and [`status`](#finding-the-workspace).
+> The other commands and configuration settings below describe the proposed interface.
 
 ## Build and test
 
@@ -62,6 +62,7 @@ Once the checks pass, try the debug build.
 ```sh
 .build/debug/ryoiki --help
 .build/debug/ryoiki --version
+.build/debug/ryoiki status --help
 ```
 
 The CLI writes help and version information to stdout. Invalid commands
@@ -144,13 +145,19 @@ still runs on each startup to apply pending migrations.
 
 ### Finding the workspace
 
-Run `ryoiki status` from any subdirectory to see which workspace a command
-would use. Discovery is read-only. It walks up from the physical working
-directory and stops at the nearest `ryoiki.toml` or registered workspace root.
+Run `ryoiki status` in a project or any subdirectory. It prints the absolute
+path of the nearest directory containing `ryoiki.toml`. Ryoiki resolves
+directory symlinks before walking up, so entering a project through a
+symlink gives the same result as entering it directly.
 
-Nested workspaces are independent. If a child’s configuration is broken
-or a registered child loses its file, Ryoiki still stops at the child.
-That keeps a command like `ryoiki destroy` from targeting the parent.
+The first `ryoiki.toml` entry must be a readable regular file. A directory,
+symlink, or unreadable file stops the search, even inside a configured
+parent. If discovery fails or finds no workspace, `status` prints a
+diagnostic to stderr and exits nonzero.
+
+Discovery is read-only. It skips TOML validation and creates no files or
+environments. Once the registry is available, a registered child that loses
+its configuration will also block fallback to the parent.
 
 ## What happens to my data?
 
