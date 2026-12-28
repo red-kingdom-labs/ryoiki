@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="#build-and-test">Build and test</a> ·
   <a href="#one-project-two-workspaces">Workflow</a> ·
   <a href="#project-configuration">Configuration</a> ·
   <a href="#what-happens-to-my-data">Data and cleanup</a> ·
@@ -20,8 +21,25 @@
 </p>
 
 > [!NOTE]
-> Ryoiki is in the design stage. The commands and configuration below
-> illustrate the proposed interface. There’s no CLI to install yet.
+> The CLI currently supports help and version reporting. The workspace
+> commands and configuration below describe the proposed interface.
+
+## Build and test
+
+Building Ryoiki requires Swift 6.2 or later. The CLI targets macOS 26 or
+later. Run these commands from the repository root.
+
+```sh
+swift --version
+swift build
+.build/debug/ryoiki --help
+.build/debug/ryoiki --version
+swift test
+```
+
+The tests import `RyoikiCore` and run the built executable. They require
+no container service. The CLI writes help and version information to stdout.
+Invalid commands print a diagnostic to stderr and exit with a nonzero status.
 
 ## One project, two workspaces
 
