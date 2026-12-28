@@ -22,7 +22,9 @@ concurrency:
 jobs:
   check:
     name: macOS checks
-    runs-on: xcode-27
+    # Set the MACOS_RUNNER repository variable to use another runner, such as
+    # Namespace, when GitHub-hosted capacity is short. Delete it to switch back.
+    runs-on: ${{ vars.MACOS_RUNNER || 'xcode-27' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
