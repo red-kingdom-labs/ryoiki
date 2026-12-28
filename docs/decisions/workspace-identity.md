@@ -177,3 +177,76 @@ and missing capability bits. Each should leave the registry unchanged.
 This run did not exercise a reboot, snapshot rollback, simultaneous
 mounts of duplicate volumes, network shares, other filesystems or races
 with another process.
+
+## Addendum: Formal verification
+
+The registry decision table and ownership invariants are small, pure,
+and high-stakes enough to verify formally (for example, in Lean 4)
+before or alongside the Swift registry implementation.
+
+### Scope and trust boundary
+
+Formal verification can exhaustively prove properties of the **decision
+policy and registry state machine**. It cannot prove macOS or APFS
+kernel behavior, nor can it catch an undetected rollback of a trusted
+volume; those remain empirical assumptions backed by the probe above.
+It also cannot catch Swift or SQLite coding bugs unless the verified
+model is connected back to the implementation under test.
+
+### Architecture for verifiability
+
+1. **Keep the Swift policy core pure.** Separate Darwin syscalls and
+   SQLite I/O from a pure decision function
+   `decide(registry, observation) -> Decision` over explicit value types
+   (observed pair, physical path, startup-volume flag, capability and
+   stability checks, former-location check, and matching records).
+2. **Formalize the policy and transitions in Lean 4.** Mirror the pure
+   `decide` function and the registry write operations (`provision`,
+   `reconcile`, `detach`, `recordAdverseHistory`) as an executable spec
+   and prove the safety theorems below.
+3. **Bridge the spec to Swift via differential testing.** Emit generated
+   edge-case scenarios and expected decisions from the verified spec as
+   JSON fixtures, and assert in `swift test` that the Swift policy core
+   matches on every fixture. Pair this with stateful property-based
+   tests against real SQLite.
+4. **Model filesystem/database races separately (optional).** Because
+   a database transaction cannot prevent a concurrent `rename`,
+   `RENAME_SWAP`, or delete/recreate, a bounded model checker such as
+   TLA+ or Quint is better suited than Lean for checking interleavings
+   across lookup, transaction commit, and open-fd path verification.
+
+### Core theorems and invariants to prove
+
+- **Non-startup volume policy:** Any observation with
+  `onStartupDataVolume = false` never produces `reuse`.
+- **No inheritance on replacement:** Any observation whose
+  `(volumeUUID, fileID)` pair has no matching record never produces
+  `reuse` or `reconcile` for an existing environment.
+- **Move confirmation:** Any matching pair whose physical path differs
+  from `lastVerifiedPath` never produces `reuse`, and produces `refuse`
+  whenever the former-location check is blocked.
+- **Adverse history memory:** Any matching record with recorded
+  deletion, rollback, or ID reuse never produces `reuse`.
+- **Swap safety:** Whenever the observed pair matches one record and
+  the observed path has a different active owner, the result is
+  `refuse` (neither path wins).
+- **Determinism and totality:** Every valid observation maps to exactly
+  one unambiguous decision without overlapping branches.
+- **Registry uniqueness invariant:** Every mutating transition preserves
+  at most one active owner per `(volumeUUID, fileID)` pair and at most
+  one active owner per physical path.
+
+### Boundary questions to settle before writing the proof
+
+Formalizing the table above requires making two boundaries explicit:
+
+1. **Replacement at an active path:** When a new `(volumeUUID, fileID)`
+   pair appears at a path that still has an active record, should
+   `decide` return `refuse` until the old claim is detached explicitly,
+   or return a distinct outcome (for example,
+   `startFreshAfterDetach(oldEnv)`) that gates provisioning on resolving
+   live use and detaching the former owner?
+2. **Reappearance after observed deletion:** When a `(volumeUUID, fileID)`
+   pair with a recorded deletion reappears, should `decide` always
+   `refuse` (treating it as suspected ID reuse or rollback), or permit
+   explicit `reconcile` with a warning?
