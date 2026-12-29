@@ -9,6 +9,7 @@ lockfile_platforms = ["macos-arm64"]
 
 [tools]
 "github:jdx/arbitre" = "3.2.0"
+lean = "4.37.1"
 shellcheck = "0.12.0"
 "spm:swiftlang/swift-format" = "604.0.0"
 
@@ -16,8 +17,8 @@ shellcheck = "0.12.0"
 swift_sources = "Package.swift Sources Tests"
 
 [tasks.check]
-description = "Check Swift formatting, lint rules, and GitHub Actions, then run the tests"
-depends = ["lint", "ci:lint", "test"]
+description = "Lint Swift and GitHub Actions, verify registry proofs and fixtures, then run the tests"
+depends = ["lint", "ci:lint", "proofs", "test"]
 
 [tasks.build]
 description = "Build the debug CLI"
@@ -39,7 +40,12 @@ run = "swift-format format --in-place --recursive {{vars.swift_sources}}"
 description = "Check Swift formatting and lint rules without editing files"
 run = "swift-format lint --strict --recursive {{vars.swift_sources}}"
 
+[tasks.proofs]
+description = "Check the Lean registry proofs and compare the generated decisions with the Swift test fixtures"
+shell = "bash -o pipefail -c"
+run = "lean -DwarningAsError=true --run verification/Registry.lean | diff -u verification/decisions.json -"
+
 [tasks.test]
 description = "Build and run tests that do not require live virtualization"
-wait_for = ["lint", "ci:lint"]
+wait_for = ["lint", "ci:lint", "proofs"]
 run = "swift test --force-resolved-versions --skip '^RyoikiVirtualizationTests[.]'"

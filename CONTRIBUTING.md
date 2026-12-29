@@ -19,9 +19,10 @@ Run these from the repository root. [`mise.toml`](mise.toml) defines the tasks.
 | `mise run test` | Build and run tests without a VM or container service. |
 | `mise run lint` | Check `Package.swift`, `Sources`, and `Tests` with `swift-format lint --strict`. |
 | `mise run format` | Apply automatic Swift fixes in place. Review the diff and rerun the checks. |
+| `mise run proofs` | Verify the [Lean registry proofs and decision fixtures](docs/decisions/workspace-identity.md#reproducing-the-checks). |
 | `mise run ci:lint` | Check GitHub Actions workflows with Arbitre and their shell scripts with ShellCheck. |
 | `mise run ci:run` | [Run CI locally](#running-ci-locally) on a trusted checkout. |
-| `mise run check` | Lint Swift and workflows, then build and test without editing source files. |
+| `mise run check` | Lint Swift and workflows, verify proofs and fixtures, then build and test without editing source files. |
 
 To reproduce a formatting failure in a clean checkout, remove the spaces
 around `=` in [the version declaration](Sources/RyoikiCore/Ryoiki.swift).

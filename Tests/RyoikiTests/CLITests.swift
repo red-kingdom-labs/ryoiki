@@ -2,11 +2,30 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import Foundation
-import RyoikiCore
 import System
 import Testing
 
+@testable import RyoikiCore
+
 final class CLITests {
+  @Test func pathsCannotForgeEnvironmentOutput() async throws {
+    let sandbox = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: sandbox.string) }
+    let id = UUID()
+    let root = sandbox.appending("project\nEnvironment \(id)\u{1B}[2K")
+    try FileManager.default.createDirectory(atPath: root.string, withIntermediateDirectories: false)
+    try "[environment]\ncontainerfile = 'Containerfile'".write(
+      toFile: root.appending("ryoiki.toml").string, atomically: false, encoding: .utf8)
+    try "".write(toFile: root.appending("Containerfile").string, atomically: false, encoding: .utf8)
+    for command in ["status", "validate"] {
+      let result = try await runInSandbox(command, from: root, sandbox: sandbox)
+      #expect(result.status == 0)
+      #expect(result.stdout.split(separator: "\n").count == 1)
+      #expect(result.stdout.contains("project\\nEnvironment \(id)\\u{1B}[2K"))
+      #expect(result.stderr.isEmpty)
+    }
+  }
+
   @Test(arguments: [[], ["-h"], ["--help"]])
   func help(arguments: [String]) async throws {
     let result = try await run(arguments)
@@ -66,6 +85,69 @@ final class CLITests {
     }
 
     #expect(try String(contentsOfFile: configuration.string, encoding: .utf8) == "# project")
+  }
+
+  @Test func registeredStatusAndMissingChildConfigurationAreReadOnly() async throws {
+    let sandbox = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: sandbox.string) }
+
+    let parent = sandbox.appending("project")
+    let child = parent.appending("nested")
+    let source = child.appending("src")
+    let directory = sandbox.appending("Library/Application Support/Ryoiki")
+    let database = URL(filePath: directory.appending("registry.sqlite3").string)
+    try FileManager.default.createDirectory(
+      atPath: source.string, withIntermediateDirectories: true)
+    for path in [parent, child] {
+      try "# project".write(
+        toFile: path.appending("ryoiki.toml").string, atomically: false, encoding: .utf8)
+    }
+    let registry = EnvironmentRegistry(directory: directory)
+    let owner = try registry.provision(at: child)
+    let original = try Data(contentsOf: database)
+
+    let result = try await runInSandbox("status", from: source, sandbox: sandbox)
+    #expect(result.status == 0)
+    #expect(result.stdout == "\(child)\nEnvironment \(owner.id)\n")
+    #expect(result.stderr.isEmpty)
+
+    try FileManager.default.removeItem(atPath: child.appending("ryoiki.toml").string)
+    for command in ["status", "validate"] {
+      let failed = try await runInSandbox(command, from: source, sandbox: sandbox)
+      #expect(failed.status != 0)
+      #expect(failed.stdout.isEmpty)
+      #expect(failed.stderr.contains("\(child) is missing ryoiki.toml"))
+    }
+    #expect(try Data(contentsOf: database) == original)
+  }
+
+  @Test func statusReportsBothPathsForMovesAndRefusesReplacements() async throws {
+    let sandbox = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: sandbox.string) }
+    let root = sandbox.appending("project")
+    let moved = sandbox.appending("moved")
+    let registry = EnvironmentRegistry(
+      directory: sandbox.appending("Library/Application Support/Ryoiki"))
+    try FileManager.default.createDirectory(atPath: root.string, withIntermediateDirectories: false)
+    try "".write(toFile: root.appending("ryoiki.toml").string, atomically: false, encoding: .utf8)
+    let owner = try registry.provision(at: root)
+    try FileManager.default.moveItem(atPath: root.string, toPath: moved.string)
+    try FileManager.default.copyItem(atPath: moved.string, toPath: root.string)
+
+    let move = try await runInSandbox("status", from: moved, sandbox: sandbox)
+    #expect(move.status != 0)
+    #expect(move.stdout.isEmpty)
+    #expect(move.stderr.contains(owner.id.uuidString))
+    #expect(move.stderr.contains("requires reconciliation"))
+    #expect(move.stderr.contains(root.string))
+    #expect(move.stderr.contains(moved.string))
+
+    let replacement = try await runInSandbox("status", from: root, sandbox: sandbox)
+    #expect(replacement.status != 0)
+    #expect(replacement.stdout.isEmpty)
+    #expect(replacement.stderr.contains(owner.id.uuidString))
+    #expect(replacement.stderr.contains("still owns this path"))
+    #expect(try registry.record(id: owner.id) == owner)
   }
 
   @Test(arguments: ["status", "validate"])

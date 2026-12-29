@@ -17,7 +17,7 @@ public struct WorkspaceConfiguration: Equatable, Sendable {
   /// Selects a root once, then validates only that workspace without running project code.
   public static func load(
     from directory: FilePath = ".",
-    isRegistered: (FilePath) throws -> Bool = { _ in false }
+    isRegistered: (FilePath) throws -> Bool = EnvironmentRegistry().isRegistered
   ) throws -> Self {
     let root = try WorkspaceDiscovery.findRoot(from: directory, isRegistered: isRegistered)
     let file = root.appending(WorkspaceDiscovery.configurationName)

@@ -62,6 +62,9 @@ jobs:
       - name: Check Swift formatting and lint rules
         run: mise run lint
 
+      - name: Verify Lean registry proofs and decision fixtures
+        run: mise run proofs
+
       - name: Build the CLI
         run: mise run build
 

@@ -24,18 +24,22 @@ final class WorkspaceDiscoveryTests {
     try "".write(toFile: parent.appending("ryoiki.toml").string, atomically: false, encoding: .utf8)
   }
 
+  private func findRoot(from directory: FilePath) throws -> FilePath {
+    try WorkspaceDiscovery.findRoot(from: directory, isRegistered: { _ in false })
+  }
+
   deinit {
     try? FileManager.default.removeItem(atPath: parent.string)
   }
 
   @Test func nearestRootWinsWithoutParsingTheConfiguration() throws {
-    #expect(try WorkspaceDiscovery.findRoot(from: parent) == parent)
-    #expect(try WorkspaceDiscovery.findRoot(from: subdirectory) == parent)
+    #expect(try findRoot(from: parent) == parent)
+    #expect(try findRoot(from: subdirectory) == parent)
 
     try "[unfinished".write(toFile: childConfiguration.string, atomically: false, encoding: .utf8)
 
-    #expect(try WorkspaceDiscovery.findRoot(from: child) == child)
-    #expect(try WorkspaceDiscovery.findRoot(from: subdirectory) == child)
+    #expect(try findRoot(from: child) == child)
+    #expect(try findRoot(from: subdirectory) == child)
   }
 
   @Test func registeredChildWithoutConfigurationBlocksItsParentThroughAnAlias() throws {
@@ -72,7 +76,7 @@ final class WorkspaceDiscoveryTests {
     )
 
     #expect(throws: WorkspaceDiscoveryError.notRegularFile(childConfiguration)) {
-      try WorkspaceDiscovery.findRoot(from: subdirectory)
+      try findRoot(from: subdirectory)
     }
   }
 
@@ -82,7 +86,7 @@ final class WorkspaceDiscoveryTests {
       [.posixPermissions: 0], ofItemAtPath: childConfiguration.string)
 
     #expect(throws: WorkspaceDiscoveryError.inaccessible(childConfiguration, .permissionDenied)) {
-      try WorkspaceDiscovery.findRoot(from: subdirectory)
+      try findRoot(from: subdirectory)
     }
   }
 
@@ -93,14 +97,14 @@ final class WorkspaceDiscoveryTests {
     }
 
     #expect(throws: WorkspaceDiscoveryError.inaccessible(childConfiguration, .permissionDenied)) {
-      try WorkspaceDiscovery.findRoot(from: child)
+      try findRoot(from: child)
     }
   }
 
   @Test func missingStartDoesNotSelectAnExistingAncestor() {
     let missing = child.appending("absent")
     #expect(throws: WorkspaceDiscoveryError.inaccessible(missing, .noSuchFileOrDirectory)) {
-      try WorkspaceDiscovery.findRoot(from: missing)
+      try findRoot(from: missing)
     }
   }
 

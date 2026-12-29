@@ -23,14 +23,6 @@ func run(_ executable: String, _ arguments: String...) throws {
   }
 }
 
-// getattrlist packs these fixed-size fields on four-byte boundaries.
-struct VolumeAttributes {
-  var length: UInt32 = 0
-  var returned = attribute_set_t()
-  var capabilities = vol_capabilities_attr_t()
-  var uuid = UUID().uuid
-}
-
 func describeVolume(_ mount: String) throws -> UUID {
   let fields = UInt32(ATTR_VOL_CAPABILITIES | ATTR_VOL_UUID)
   var request = attrlist()
@@ -38,17 +30,27 @@ func describeVolume(_ mount: String) throws -> UUID {
   request.commonattr = ATTR_CMN_RETURNED_ATTRS
   request.volattr = ATTR_VOL_INFO | fields
 
-  var result = VolumeAttributes()
-  let size = MemoryLayout<VolumeAttributes>.size
-  guard getattrlist(mount, &request, &result, size, 0) == 0,
-    result.length == size, result.returned.volattr & fields == fields
-  else {
-    throw ProbeError("Missing volume attributes for \(mount)")
+  // Darwin packs these fixed-size fields in attribute order on four-byte boundaries.
+  let returnedOffset = MemoryLayout<UInt32>.size
+  let capabilitiesOffset = returnedOffset + MemoryLayout<attribute_set_t>.size
+  let uuidOffset = capabilitiesOffset + MemoryLayout<vol_capabilities_attr_t>.size
+  let size = uuidOffset + MemoryLayout<uuid_t>.size
+  var bytes = [UInt8](repeating: 0, count: size)
+  let (capabilities, uuid) = try bytes.withUnsafeMutableBytes { buffer in
+    guard getattrlist(mount, &request, buffer.baseAddress, size, 0) == 0,
+      buffer.loadUnaligned(as: UInt32.self) == size,
+      buffer.loadUnaligned(fromByteOffset: returnedOffset, as: attribute_set_t.self).volattr
+        & fields == fields
+    else { throw ProbeError("Missing volume attributes for \(mount)") }
+    return (
+      buffer.loadUnaligned(fromByteOffset: capabilitiesOffset, as: vol_capabilities_attr_t.self),
+      buffer.loadUnaligned(fromByteOffset: uuidOffset, as: uuid_t.self)
+    )
   }
 
   // VOL_CAPABILITIES_FORMAT is the first word of both arrays.
-  let valid = result.capabilities.valid.0
-  let flags = result.capabilities.capabilities.0
+  let valid = capabilities.valid.0
+  let flags = capabilities.capabilities.0
   print("\(mount) format valid=\(String(valid, radix: 16)) flags=\(String(flags, radix: 16))")
   for (name, bit) in [
     ("64BIT_OBJECT_IDS", VOL_CAP_FMT_64BIT_OBJECT_IDS),
@@ -58,7 +60,7 @@ func describeVolume(_ mount: String) throws -> UUID {
     let mask = UInt32(bit)
     print("  VOL_CAP_FMT_\(name):", valid & mask == 0 ? "unknown" : String(flags & mask != 0))
   }
-  return UUID(uuid: result.uuid)
+  return UUID(uuid: uuid)
 }
 
 func withImage(_ image: String, at mount: String, body: () throws -> Void) throws {
