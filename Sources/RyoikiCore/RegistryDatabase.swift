@@ -13,6 +13,7 @@ final class RegistryDatabase {
 
   private let database: OpaquePointer
   private let access: Access
+  let directory: FilePath
 
   convenience init?(directory: FilePath, access: Access) throws {
     if access == .provision {
@@ -101,6 +102,7 @@ final class RegistryDatabase {
     }
     database = handle
     self.access = access
+    directory = file.removingLastComponent()
     sqlite3_busy_timeout(handle, 2000)
   }
 
@@ -121,7 +123,7 @@ final class RegistryDatabase {
     return versions == 0x0101
   }
 
-  private static func privateItem(_ path: FilePath, type: mode_t) throws -> stat? {
+  static func privateItem(_ path: FilePath, type: mode_t) throws -> stat? {
     var info = stat()
     guard path.withPlatformString({ lstat($0, &info) }) == 0 else {
       if errno == ENOENT { return nil }

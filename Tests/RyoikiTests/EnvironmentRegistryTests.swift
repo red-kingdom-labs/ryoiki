@@ -39,6 +39,15 @@ final class EnvironmentRegistryTests {
     try Data(contentsOf: URL(filePath: file.string))
   }
 
+  private func checkRegistryFiles(for owner: EnvironmentRecord) throws {
+    let lock = "\(owner.identity.volumeID)-\(owner.identity.fileID).lock"
+    #expect(
+      try Set(files.contentsOfDirectory(atPath: directory.string)) == ["registry.sqlite3", lock])
+    let attributes = try files.attributesOfItem(atPath: directory.appending(lock).string)
+    #expect(attributes[.posixPermissions] as? Int == 0o600)
+    #expect(attributes[.type] as? FileAttributeType == .typeRegular)
+  }
+
   @Test(arguments: [false, true])
   func replacementCannotBypassClaimByChangingCase(ofParent: Bool) throws {
     let original = ofParent ? root.appending("child") : root
@@ -281,8 +290,59 @@ final class EnvironmentRegistryTests {
       for try await id in group { ids.insert(id) }
       return ids
     }
-    #expect(ids.count == 1)
-    #expect(try files.contentsOfDirectory(atPath: directory.string) == ["registry.sqlite3"])
+    let owner = try #require(try registry.lookup(at: root).automaticOwner(at: root))
+    #expect(ids == [owner.id])
+    try checkRegistryFiles(for: owner)
+  }
+
+  @Test func failedRuntimeOperationReleasesLockAndPreservesOwnerForRetry() throws {
+    struct Interrupted: Error {}
+    let store = EnvironmentRegistry(directory: directory) {
+      throw RegistryError("The previous operation still holds the lock.")
+    }
+    var initial: EnvironmentRecord?
+    #expect(throws: Interrupted.self) {
+      try store.withProvisionedEnvironment(at: self.root) { owner in
+        initial = owner
+        #expect(try store.record(id: owner.id) == owner)
+        throw Interrupted()
+      }
+    }
+
+    let retry = try store.withProvisionedEnvironment(at: root) { $0 }
+    #expect(retry == initial)
+  }
+
+  @Test func replacementDuringRuntimeCannotReportSuccess() throws {
+    let original = try registry.provision(at: root)
+    #expect(throws: RegistryError.self) {
+      try self.registry.withProvisionedEnvironment(at: self.root) { _ in
+        try self.files.moveItem(atPath: self.root.string, toPath: self.moved.string)
+        try self.configure(self.root)
+      }
+    }
+    #expect(try registry.record(id: original.id) == original)
+    #expect(try registry.lookup(at: root) == .refuse(.claimedPath(original.id)))
+  }
+
+  @Test(arguments: ["public", "symlink", "hardlink"])
+  func unsafeLockFileBlocksMutationButNotLookup(kind: String) throws {
+    let owner = try registry.provision(at: root)
+    let lock = directory.appending("\(owner.identity.volumeID)-\(owner.identity.fileID).lock")
+    let other = sandbox.appending("other")
+    switch kind {
+    case "symlink":
+      try files.moveItem(atPath: lock.string, toPath: other.string)
+      try files.createSymbolicLink(atPath: lock.string, withDestinationPath: other.string)
+    case "hardlink":
+      try files.linkItem(atPath: lock.string, toPath: other.string)
+    default:
+      try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: lock.string)
+    }
+
+    #expect(throws: RegistryError.self) { try registry.provision(at: root) }
+    #expect(throws: RegistryError.self) { try registry.detach(owner) }
+    #expect(try registry.lookup(at: root) == .reuse(owner))
   }
 
   @Test func onlyProvisioningCreatesPrivateStateAndReopeningPreservesIt() throws {
@@ -304,7 +364,7 @@ final class EnvironmentRegistryTests {
     #expect(try reopened.lookup(at: root) == .reuse(owner))
     #expect(try reopened.provision(at: root) == owner)
     #expect(try databaseBytes() == original)
-    #expect(try files.contentsOfDirectory(atPath: directory.string) == ["registry.sqlite3"])
+    try checkRegistryFiles(for: owner)
     #expect(try files.subpathsOfDirectory(atPath: root.string) == ["ryoiki.toml"])
   }
 

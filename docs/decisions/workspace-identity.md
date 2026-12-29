@@ -152,6 +152,31 @@ relative to the open root and verify the root again. Reconciliation and
 detachment check the record the caller confirmed. Resolving live use remains the caller's
 responsibility. Neither operation creates containers or modifies source files.
 
+### Concurrent operations
+
+Registration, runtime provisioning, reconciliation, detachment and adverse
+history updates share an [exclusive file lock](../../Sources/RyoikiCore/EnvironmentLock.swift)
+in the private registry directory. The volume UUID and directory file ID
+identify the lock before an environment UUID exists. Aliases and moves
+retain that pair, and the registry reserves it even after detachment.
+Each lock file has mode `0600`. Leave it in place so all waiters use the
+same inode. Closing the descriptor or exiting the process releases the
+lock. The descriptor closes on exec.
+
+Pin the workspace before waiting. For changes by UUID, read the pair in
+a short transaction first. Wait for the environment lock outside SQLite,
+then read the current claims again in the transaction that changes them.
+The binding check verifies the pinned directory and configuration before
+commit. Read-only discovery and status never acquire environment locks.
+
+Use `withProvisionedEnvironment(at:_:)` for runtime work. The callback
+runs after commit with only the environment lock held. Inspect resources
+and initialize anything missing inside that callback. If a process exits
+midway, the next caller finds the same UUID and can check what completed.
+The registry rechecks the directory before and after the callback. A
+rename can still occur during the operation, so the runtime must also
+verify the source at the point of attachment.
+
 ## macOS probe
 
 From a checkout with [Xcode installed](../../README.md#build-and-test), run
