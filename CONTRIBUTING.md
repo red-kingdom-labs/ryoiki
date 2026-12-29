@@ -17,6 +17,7 @@ Run these from the repository root. [`mise.toml`](mise.toml) defines the tasks.
 | --- | --- |
 | `mise run build` | Build the debug CLI at `.build/debug/ryoiki`. |
 | `mise run test` | Build and run tests without a VM or container service. |
+| `mise run test:container` | Run the [live container smoke test](#live-container-smoke-test) on Apple silicon. |
 | `mise run lint` | Check `Package.swift`, `Sources`, and `Tests` with `swift-format lint --strict`. |
 | `mise run format` | Apply automatic Swift fixes in place. Review the diff and rerun the checks. |
 | `mise run proofs` | Verify the [Lean registry proofs and decision fixtures](docs/decisions/workspace-identity.md#reproducing-the-checks). |
@@ -50,12 +51,35 @@ test fails before the fix and passes afterward.
 - For CLI changes, follow [CLITests.swift](Tests/RyoikiTests/CLITests.swift)
   and run the built executable. Check the exit status, stdout, and stderr
   separately for both successful and invalid invocations.
-- Keep tests that start a VM or need a running container service in a
-  separate `RyoikiVirtualizationTests` target. Create it when the first
-  such test lands. The standard test task skips that target locally and in CI.
+- Keep tests that start a VM or need a running container service in
+  [RyoikiVirtualizationTests](Tests/RyoikiVirtualizationTests). The standard
+  test task skips that target locally and in CI.
 
 For documentation changes, follow the instructions from a fresh checkout.
 Check relative links and compare command examples with the CLI’s output.
+
+### Live container smoke test
+
+On an Apple silicon Mac running macOS 26 or later, install
+[Apple’s `container`](https://github.com/apple/container/releases) and make
+sure it’s on `PATH`. The adapter expects a 1.x client and server with JSON
+output for `system status` and `list --all`. We tested 1.7.1.
+
+```sh
+container system start
+mise run test:container
+```
+
+The task sets `RYOIKI_TEST_CONTAINER=1` for the test process. Plain
+`swift test` skips the live test unless you set that variable. The test
+may pull `docker.io/library/alpine:3.22` and leave it cached. It creates,
+starts, stops and deletes one disposable container, then checks that it’s
+gone. It leaves the service running.
+
+If cleanup fails, check `container list --all --format json` locally.
+Match both the name `ryoiki-<uuid>` and the `io.ryoiki.container-id` label
+to the test’s lowercase UUID before removing anything. The inventory can
+include environment variables, so avoid sharing the full output.
 
 ## Running CI locally
 

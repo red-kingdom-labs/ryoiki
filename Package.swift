@@ -25,5 +25,6 @@ let package = Package(
       ]
     ),
     .testTarget(name: "RyoikiTests", dependencies: ["RyoikiCore", "RyoikiCLI"]),
+    .testTarget(name: "RyoikiVirtualizationTests", dependencies: ["RyoikiCore"]),
   ]
 )

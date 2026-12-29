@@ -60,6 +60,9 @@ on failure, leaves source files unchanged, and runs without a VM or container
 service. The first build needs network access to fetch the dependencies
 pinned in [`Package.resolved`](Package.resolved).
 
+To exercise the runtime adapter on Apple silicon, run the optional
+[live container smoke test](CONTRIBUTING.md#live-container-smoke-test).
+
 Once the checks pass, try the debug build.
 
 ```sh
@@ -109,7 +112,7 @@ ryoiki exec -- mix test
 Each container has its own `localhost` and database, so the migration agent
 can drop a table while the login agent keeps testing the original schema.
 
-The proposed runtime uses [Apple’s `container`](https://github.com/apple/container)
+RyoikiCore uses [Apple’s `container`](https://github.com/apple/container)
 on Apple silicon. Your editor and coding agent stay on the Mac. The container
 can read and write the project files, so edits are visible on both sides.
 Commands the agent runs directly on the Mac retain its usual permissions.
