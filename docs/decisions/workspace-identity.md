@@ -167,9 +167,12 @@ Each lock file has mode `0600`. Leave it in place so all waiters use the
 same inode. Closing the descriptor or exiting the process releases the
 lock. The descriptor closes on exec.
 
-Pin the workspace before waiting. For changes by UUID, read the pair in
-a short transaction first. Wait for the environment lock outside SQLite,
-then read the current claims again in the transaction that changes them.
+Pin the workspace before waiting. When only a UUID is available, read
+the pair in a short transaction that allows other readers. Wait for the
+environment lock outside SQLite. Open a freshly validated connection for
+each transaction so a stale WAL restored during the wait or a live-use
+check cannot hide recorded history. Read the current claims again in the
+transaction that changes them.
 The binding check verifies the pinned directory and configuration before
 commit. Read-only discovery and status never acquire environment locks.
 

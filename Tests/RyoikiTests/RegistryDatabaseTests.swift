@@ -1,6 +1,7 @@
 // Copyright 2026 Red Kingdom Labs LLC
 // SPDX-License-Identifier: Apache-2.0
 
+import Darwin
 import Foundation
 import SQLite3
 import System
@@ -190,6 +191,56 @@ final class RegistryDatabaseTests {
       try registry.recordAdverseHistory(.rollback, for: owner.id)
     }
     #expect(try snapshot() == before)
+  }
+
+  @Test(arguments: [false, true])
+  func staleWALRestoredWhileWaitingBlocksMutation(byID: Bool) throws {
+    let wal = try staleWAL()
+    let sidecar = file.string + "-wal"
+    let directory = self.directory
+    let id = owner.id
+    let lock = directory.appending("\(owner.identity.volumeID)-\(owner.identity.fileID).lock")
+    let holder = try FileDescriptor.open(lock, .readWrite)
+    defer { try? holder.close() }
+    try #require(flock(holder.rawValue, LOCK_EX | LOCK_NB) == 0)
+
+    let waiting = EnvironmentRegistry(directory: directory) {
+      // The holder records deletion. A restored sidecar would hide that transaction.
+      let db = try #require(try RegistryDatabase(directory: directory, access: .write))
+      try db.transaction { try db.recordAdverseHistory(.deletion, id: id) }
+      try wal.write(to: URL(filePath: sidecar))
+      try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: sidecar)
+      try #require(flock(holder.rawValue, LOCK_UN) == 0)
+    }
+    let failure = try #require(throws: RegistryError.self) {
+      if byID {
+        try waiting.recordAdverseHistory(.rollback, for: id)
+      } else {
+        try waiting.withProvisionedEnvironment(at: owner.lastVerifiedPath) { _ -> Void in
+          Issue.record("Provisioning with stale ownership evidence")
+        }
+      }
+    }
+    #expect(failure.description.contains("Unexpected SQLite sidecar"))
+    #expect(try Data(contentsOf: URL(filePath: sidecar)) == wal)
+    try FileManager.default.removeItem(atPath: sidecar)
+    #expect(try registry.record(id: id)?.adverseHistory == .deletion)
+  }
+
+  @Test func resolvingLockIdentityDoesNotExcludeReaders() throws {
+    struct Contended: Error {}
+    let reader = try #require(try RegistryDatabase(directory: directory, access: .readOnly))
+    let waiting = EnvironmentRegistry(directory: directory) { throw Contended() }
+    try registry.withProvisionedEnvironment(at: owner.lastVerifiedPath) { current in
+      try reader.transaction {
+        // A still-open reader must not prevent reaching the environment lock.
+        let stored = try reader.record(id: current.id)
+        #expect(stored == current)
+        #expect(throws: Contended.self) {
+          try waiting.recordAdverseHistory(.deletion, for: current.id)
+        }
+      }
+    }
   }
 
   @Test func straySharedMemoryBlocksAccessBeforeSQLiteRuns() throws {

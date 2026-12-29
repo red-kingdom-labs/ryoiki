@@ -5,7 +5,27 @@ import Darwin
 import Foundation
 import System
 
-extension RegistryDatabase {
+/// Keep the lock independent of SQLite connections. A wait or a runtime callback
+/// can outlast the registry file checks made by any earlier connection.
+struct RegistryDirectory {
+  private let directory: FilePath
+
+  init(_ directory: FilePath, create: Bool = false) throws {
+    guard let path = try RegistryDatabase.privateDirectory(directory, create: create) else {
+      throw RegistryError("The environment registry is missing.")
+    }
+    self.directory = path
+  }
+
+  func transaction<Result>(
+    _ access: RegistryDatabase.Access, _ body: (RegistryDatabase) throws -> Result
+  ) throws -> Result {
+    guard let db = try RegistryDatabase(directory: directory, access: access) else {
+      throw RegistryError("The environment registry is missing.")
+    }
+    return try db.transaction { try body(db) }
+  }
+
   /// The registry reserves this pair for one UUID, even after a move or detachment.
   /// Acquire it before starting a transaction, including on the first registration.
   func withEnvironmentLock<Result>(
@@ -22,7 +42,7 @@ extension RegistryDatabase {
     func verifyLockFile() throws {
       var opened = stat()
       guard fstat(fd, &opened) == 0,
-        let named = try Self.privateItem(path, type: S_IFREG),
+        let named = try RegistryDatabase.privateItem(path, type: S_IFREG),
         named.st_dev == opened.st_dev, named.st_ino == opened.st_ino
       else { throw RegistryError("Cannot verify environment lock at \(path).") }
     }

@@ -102,11 +102,9 @@ public struct EnvironmentRegistry: Sendable {
     }
 
     let access: RegistryDatabase.Access = owner == nil ? .provision : .write
-    guard let db = try RegistryDatabase(directory: directory, access: access) else {
-      throw RegistryError("The environment registry is missing.")
-    }
+    let store = try RegistryDirectory(directory, create: owner == nil)
 
-    func bind() throws -> EnvironmentRecord {
+    func bind(_ db: RegistryDatabase) throws -> EnvironmentRecord {
       let decision = try decide(workspace, in: db)
       let record: EnvironmentRecord
       if let owner {
@@ -125,11 +123,12 @@ public struct EnvironmentRegistry: Sendable {
       return record
     }
 
-    return try db.withEnvironmentLock(for: observation.identity, onContention: onLockContention) {
+    return try store.withEnvironmentLock(for: observation.identity, onContention: onLockContention)
+    {
       if let owner {
         // Check before touching live resources, then repeat the decision in the write
         // transaction since both the filesystem and competing claims can change.
-        try db.transaction {
+        try store.transaction(.readForUpdate) { db in
           guard try decide(workspace, in: db) == .reconcile(owner) else {
             throw cannotConfirm(owner)
           }
@@ -138,28 +137,26 @@ public struct EnvironmentRegistry: Sendable {
         }
         try resolveLiveUse()
       }
-      let record = try db.transaction(bind)
+      let record = try store.transaction(access, bind)
       return try operation(workspace, record)
     }
   }
 
   /// Resolve live use under the lock. Throw to preserve the active path claim.
   public func detach(_ owner: EnvironmentRecord, resolveLiveUse: () throws -> Void) throws {
-    guard let db = try RegistryDatabase(directory: directory, access: .write) else {
-      throw RegistryError("The environment registry is missing.")
-    }
+    let store = try RegistryDirectory(directory)
 
-    func verifyOwner() throws {
+    func verifyOwner(_ db: RegistryDatabase) throws {
       guard owner.active, try db.record(id: owner.id) == owner else {
         throw RegistryError("Environment \(owner.id) is no longer bound as expected.")
       }
     }
 
-    try db.withEnvironmentLock(for: owner.identity, onContention: onLockContention) {
-      try db.transaction(verifyOwner)
+    try store.withEnvironmentLock(for: owner.identity, onContention: onLockContention) {
+      try store.transaction(.readForUpdate, verifyOwner)
       try resolveLiveUse()
-      try db.transaction {
-        try verifyOwner()
+      try store.transaction(.write) { db in
+        try verifyOwner(db)
         try db.detach(id: owner.id)
       }
     }
@@ -168,17 +165,16 @@ public struct EnvironmentRegistry: Sendable {
   /// Losing sight of a directory is insufficient evidence of deletion.
   public func recordAdverseHistory(_ history: EnvironmentRecord.AdverseHistory, for id: UUID) throws
   {
-    guard let db = try RegistryDatabase(directory: directory, access: .write) else {
-      throw RegistryError("The environment registry is missing.")
-    }
+    let store = try RegistryDirectory(directory)
 
     // Resolve the immutable lock key, then release SQLite before waiting. Only the
     // record fetched under the lock can authorize the change.
-    guard let identity = try db.transaction({ try db.record(id: id)?.identity }) else {
+    guard let identity = try store.transaction(.readForUpdate, { try $0.record(id: id)?.identity })
+    else {
       throw RegistryError("Unknown environment \(id).")
     }
-    try db.withEnvironmentLock(for: identity, onContention: onLockContention) {
-      try db.transaction {
+    try store.withEnvironmentLock(for: identity, onContention: onLockContention) {
+      try store.transaction(.write) { db in
         guard try db.record(id: id)?.identity == identity else {
           throw RegistryError("Environment \(id) is no longer bound as expected.")
         }
