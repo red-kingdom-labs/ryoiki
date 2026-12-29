@@ -6,16 +6,18 @@ import Foundation
 import SQLite3
 import System
 
-/// Each operation owns one connection and a single consistent view of both ownership indexes.
+/// Each transaction uses a freshly validated connection and a consistent view of both indexes.
 final class RegistryDatabase {
-  enum Access { case readOnly, write, provision }
+  // A writer may need to recover a rollback journal even for its preliminary read.
+  // Only the transaction that changes the binding needs to exclude other readers.
+  enum Access { case readOnly, readForUpdate, write, provision }
   enum InitialState { case missing, empty, initialized }
 
   private let database: OpaquePointer
   private let access: Access
 
-  convenience init?(directory: FilePath, access: Access) throws {
-    if access == .provision {
+  static func privateDirectory(_ directory: FilePath, create: Bool) throws -> FilePath? {
+    if create {
       // Create the private leaf with its final permissions, even with concurrent callers.
       try FileManager.default.createDirectory(
         atPath: directory.removingLastComponent().string, withIntermediateDirectories: true)
@@ -25,7 +27,12 @@ final class RegistryDatabase {
     }
 
     guard try Self.privateItem(directory, type: S_IFDIR) != nil else { return nil }
-    let parent = try WorkspaceDiscovery.physicalPath(of: directory)
+    return try WorkspaceDiscovery.physicalPath(of: directory)
+  }
+
+  convenience init?(directory: FilePath, access: Access) throws {
+    guard let parent = try Self.privateDirectory(directory, create: access == .provision)
+    else { return nil }
     let file = parent.appending("registry.sqlite3")
     // SQLite may replay a stray WAL even when the main file still has a rollback header.
     try Self.rejectWAL(in: parent)
@@ -121,7 +128,7 @@ final class RegistryDatabase {
     return versions == 0x0101
   }
 
-  private static func privateItem(_ path: FilePath, type: mode_t) throws -> stat? {
+  static func privateItem(_ path: FilePath, type: mode_t) throws -> stat? {
     var info = stat()
     guard path.withPlatformString({ lstat($0, &info) }) == 0 else {
       if errno == ENOENT { return nil }
@@ -138,7 +145,10 @@ final class RegistryDatabase {
   func transaction<T>(_ body: () throws -> T) throws -> T {
     // Wait for rollback-journal readers here, before checking the filesystem.
     // A deferred upgrade at COMMIT could block after the final verification.
-    try execute(access == .readOnly ? "BEGIN" : "BEGIN EXCLUSIVE")
+    switch access {
+    case .readOnly, .readForUpdate: try execute("BEGIN")
+    case .write, .provision: try execute("BEGIN EXCLUSIVE")
+    }
     do {
       let version = try scalar("PRAGMA user_version")
       if version == 0, access == .provision, try scalar("SELECT count(*) FROM sqlite_schema") == 0 {

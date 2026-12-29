@@ -7,13 +7,15 @@ import System
 /// Private local ownership records. Only provisioning may create the registry or a new owner.
 public struct EnvironmentRegistry: Sendable {
   private let directory: FilePath
+  private let onLockContention: @Sendable () throws -> Void
 
   public init() {
-    directory = FilePath(URL.applicationSupportDirectory.path).appending("Ryoiki")
+    self.init(directory: FilePath(URL.applicationSupportDirectory.path).appending("Ryoiki"))
   }
 
-  init(directory: FilePath) {
+  init(directory: FilePath, onLockContention: @escaping @Sendable () throws -> Void = {}) {
     self.directory = directory
+    self.onLockContention = onLockContention
   }
 
   public func record(id: UUID) throws -> EnvironmentRecord? {
@@ -42,37 +44,71 @@ public struct EnvironmentRegistry: Sendable {
     }
   }
 
-  /// Called by explicit provisioning after configuration validation.
+  /// Register the workspace after configuration validation. The returned record is a snapshot.
   public func provision(at root: FilePath) throws -> EnvironmentRecord {
-    try bind(at: root, confirming: nil)
+    try withBinding(
+      at: root, confirming: nil, resolveLiveUse: {}, operation: { _, record in record })
   }
 
-  /// Confirm the exact record and destination shown to the user after resolving live use.
-  public func reconcile(_ owner: EnvironmentRecord, at root: FilePath) throws -> EnvironmentRecord {
-    try bind(at: root, confirming: owner)
+  /// Inspect and provision runtime resources inside the operation, after any earlier caller
+  /// has finished. The binding is committed even if the operation throws. A retry must check
+  /// what already exists. Do not recursively mutate the same environment from the operation.
+  public func withProvisionedEnvironment<Result>(
+    at root: FilePath, _ operation: (EnvironmentRecord) throws -> Result
+  ) throws -> Result {
+    try withBinding(
+      at: root, confirming: nil, resolveLiveUse: {},
+      operation: { workspace, record in try workspace.withVerifiedRoot { try operation(record) } })
   }
 
-  private func bind(at root: FilePath, confirming owner: EnvironmentRecord?) throws
-    -> EnvironmentRecord
-  {
+  /// Confirm the exact owner and destination, then provision without releasing the lock.
+  /// Non-startup volumes require explicit confirmation on every reuse, including retries.
+  public func withProvisionedEnvironment<Result>(
+    at root: FilePath, confirming owner: EnvironmentRecord,
+    resolveLiveUse: () throws -> Void, _ operation: (EnvironmentRecord) throws -> Result
+  ) throws -> Result {
+    try withBinding(at: root, confirming: owner, resolveLiveUse: resolveLiveUse) {
+      workspace, record in
+      try workspace.withVerifiedRoot { try operation(record) }
+    }
+  }
+
+  /// Resolve live use under the lock. Throw to keep the confirmed binding unchanged.
+  public func reconcile(
+    _ owner: EnvironmentRecord, at root: FilePath, resolveLiveUse: () throws -> Void
+  ) throws -> EnvironmentRecord {
+    try withBinding(at: root, confirming: owner, resolveLiveUse: resolveLiveUse) { _, record in
+      record
+    }
+  }
+
+  private func withBinding<Result>(
+    at root: FilePath, confirming owner: EnvironmentRecord?, resolveLiveUse: () throws -> Void,
+    operation: (OpenWorkspace, EnvironmentRecord) throws -> Result
+  ) throws -> Result {
     let workspace = try OpenWorkspace(root)
     let observation = workspace.observation
     guard observation.reliable else { throw RegistryRefusal.unreliableIdentity }
     try workspace.verifyConfiguration()
 
-    let access: RegistryDatabase.Access = owner == nil ? .provision : .write
-    guard let db = try RegistryDatabase(directory: directory, access: access) else {
-      throw RegistryError("The environment registry is missing.")
+    func cannotConfirm(_ owner: EnvironmentRecord) -> RegistryError {
+      RegistryError("Cannot confirm environment \(owner.id) at \(root). Check status again.")
     }
 
-    return try db.transaction {
+    if let owner {
+      guard owner.identity == observation.identity, root == workspace.resolvedPath else {
+        throw cannotConfirm(owner)
+      }
+    }
+
+    let access: RegistryDatabase.Access = owner == nil ? .provision : .write
+    let store = try RegistryDirectory(directory, create: owner == nil)
+
+    func bind(_ db: RegistryDatabase) throws -> EnvironmentRecord {
       let decision = try decide(workspace, in: db)
       let record: EnvironmentRecord
       if let owner {
-        guard decision == .reconcile(owner), root == workspace.resolvedPath else {
-          throw RegistryError(
-            "Cannot confirm environment \(owner.id) at \(root). Check status again.")
-        }
+        guard decision == .reconcile(owner) else { throw cannotConfirm(owner) }
         record = observation.binding(id: owner.id)
         try db.reconcile(record)
       } else if let existing = try decision.automaticOwner(at: observation.path) {
@@ -86,35 +122,64 @@ public struct EnvironmentRegistry: Sendable {
       try workspace.verify()
       return record
     }
+
+    return try store.withEnvironmentLock(for: observation.identity, onContention: onLockContention)
+    {
+      if let owner {
+        // Check before touching live resources, then repeat the decision in the write
+        // transaction since both the filesystem and competing claims can change.
+        try store.transaction(.readForUpdate) { db in
+          guard try decide(workspace, in: db) == .reconcile(owner) else {
+            throw cannotConfirm(owner)
+          }
+          try workspace.verifyConfiguration()
+          try workspace.verify()
+        }
+        try resolveLiveUse()
+      }
+      let record = try store.transaction(access, bind)
+      return try operation(workspace, record)
+    }
   }
 
-  /// The caller must first resolve any live use. Detachment preserves the last known evidence.
-  public func detach(_ owner: EnvironmentRecord) throws {
-    try update(owner.id) { db, current in
-      guard current == owner, current.active else {
+  /// Resolve live use under the lock. Throw to preserve the active path claim.
+  public func detach(_ owner: EnvironmentRecord, resolveLiveUse: () throws -> Void) throws {
+    let store = try RegistryDirectory(directory)
+
+    func verifyOwner(_ db: RegistryDatabase) throws {
+      guard owner.active, try db.record(id: owner.id) == owner else {
         throw RegistryError("Environment \(owner.id) is no longer bound as expected.")
       }
-      try db.detach(id: owner.id)
+    }
+
+    try store.withEnvironmentLock(for: owner.identity, onContention: onLockContention) {
+      try store.transaction(.readForUpdate, verifyOwner)
+      try resolveLiveUse()
+      try store.transaction(.write) { db in
+        try verifyOwner(db)
+        try db.detach(id: owner.id)
+      }
     }
   }
 
   /// Losing sight of a directory is insufficient evidence of deletion.
   public func recordAdverseHistory(_ history: EnvironmentRecord.AdverseHistory, for id: UUID) throws
   {
-    try update(id) { db, _ in try db.recordAdverseHistory(history, id: id) }
-  }
+    let store = try RegistryDirectory(directory)
 
-  private func update(
-    _ id: UUID, body: (RegistryDatabase, EnvironmentRecord) throws -> Void
-  ) throws {
-    guard let db = try RegistryDatabase(directory: directory, access: .write) else {
-      throw RegistryError("The environment registry is missing.")
+    // Resolve the immutable lock key, then release SQLite before waiting. Only the
+    // record fetched under the lock can authorize the change.
+    guard let identity = try store.transaction(.readForUpdate, { try $0.record(id: id)?.identity })
+    else {
+      throw RegistryError("Unknown environment \(id).")
     }
-    try db.transaction {
-      guard let record = try db.record(id: id) else {
-        throw RegistryError("Unknown environment \(id).")
+    try store.withEnvironmentLock(for: identity, onContention: onLockContention) {
+      try store.transaction(.write) { db in
+        guard try db.record(id: id)?.identity == identity else {
+          throw RegistryError("Environment \(id) is no longer bound as expected.")
+        }
+        try db.recordAdverseHistory(history, id: id)
       }
-      try body(db, record)
     }
   }
 

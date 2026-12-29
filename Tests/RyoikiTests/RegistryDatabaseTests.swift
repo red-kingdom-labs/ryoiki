@@ -1,6 +1,7 @@
 // Copyright 2026 Red Kingdom Labs LLC
 // SPDX-License-Identifier: Apache-2.0
 
+import Darwin
 import Foundation
 import SQLite3
 import System
@@ -61,6 +62,70 @@ final class RegistryDatabaseTests {
       """
     try #require(sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK)
     return try Data(contentsOf: URL(filePath: copy.string + "-wal"))
+  }
+
+  @Test func confirmedRetryKeepsLockThroughRuntimeWork() throws {
+    struct Contended: Error {}
+    let root = owner.lastVerifiedPath
+    // Model the binding left by an interrupted first launch on a non-startup volume.
+    try execute("UPDATE environments SET startup = 0")
+    let original = try #require(try registry.record(id: owner.id))
+    #expect(try registry.lookup(at: root) == .reconcile(original))
+    #expect(throws: RegistryError.self) {
+      try registry.withProvisionedEnvironment(at: root) { _ in
+        Issue.record("Missing confirmation")
+      }
+    }
+
+    let contender = EnvironmentRegistry(directory: directory) { throw Contended() }
+    var checked = false
+    func resolveLiveUse() throws {
+      let before = try registry.record(id: original.id)
+      #expect(before == original)
+      #expect(throws: Contended.self) { try contender.provision(at: root) }
+      checked = true
+    }
+
+    let result = try registry.withProvisionedEnvironment(
+      at: root, confirming: original, resolveLiveUse: resolveLiveUse
+    ) { current in
+      #expect(checked)
+      let after = try registry.record(id: original.id)
+      #expect(after == current)
+      #expect(throws: Contended.self) { try contender.provision(at: root) }
+      return current
+    }
+    #expect(result == owner)
+  }
+
+  @Test(arguments: [false, true])
+  func liveUseResolutionRequiresCurrentEvidenceBeforeAndAfter(reconciling: Bool) throws {
+    let root = owner.lastVerifiedPath
+    if reconciling { try execute("UPDATE environments SET startup = 0") }
+    let original = try #require(try registry.record(id: owner.id))
+    var calls = 0
+    func resolveLiveUse() throws {
+      calls += 1
+      // A separate connection can write during this potentially slow check.
+      try execute("UPDATE environments SET history = 1")
+    }
+
+    // The first attempt finds changed evidence after the check. The retry must
+    // reject the stale record before touching any resources.
+    for _ in 0..<2 {
+      #expect(throws: RegistryError.self) {
+        if reconciling {
+          _ = try registry.reconcile(original, at: root, resolveLiveUse: resolveLiveUse)
+        } else {
+          try registry.detach(original, resolveLiveUse: resolveLiveUse)
+        }
+      }
+    }
+    #expect(calls == 1)
+    let stored = try #require(try registry.record(id: owner.id))
+    #expect(stored.active)
+    #expect(stored.adverseHistory == .deletion)
+    #expect(stored.onStartupDataVolume == original.onStartupDataVolume)
   }
 
   @Test func concurrentPublicationCannotBeMistakenForAnOrphanJournal() throws {
@@ -128,6 +193,56 @@ final class RegistryDatabaseTests {
     #expect(try snapshot() == before)
   }
 
+  @Test(arguments: [false, true])
+  func staleWALRestoredWhileWaitingBlocksMutation(byID: Bool) throws {
+    let wal = try staleWAL()
+    let sidecar = file.string + "-wal"
+    let directory = self.directory
+    let id = owner.id
+    let lock = directory.appending("\(owner.identity.volumeID)-\(owner.identity.fileID).lock")
+    let holder = try FileDescriptor.open(lock, .readWrite)
+    defer { try? holder.close() }
+    try #require(flock(holder.rawValue, LOCK_EX | LOCK_NB) == 0)
+
+    let waiting = EnvironmentRegistry(directory: directory) {
+      // The holder records deletion. A restored sidecar would hide that transaction.
+      let db = try #require(try RegistryDatabase(directory: directory, access: .write))
+      try db.transaction { try db.recordAdverseHistory(.deletion, id: id) }
+      try wal.write(to: URL(filePath: sidecar))
+      try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: sidecar)
+      try #require(flock(holder.rawValue, LOCK_UN) == 0)
+    }
+    let failure = try #require(throws: RegistryError.self) {
+      if byID {
+        try waiting.recordAdverseHistory(.rollback, for: id)
+      } else {
+        try waiting.withProvisionedEnvironment(at: owner.lastVerifiedPath) { _ -> Void in
+          Issue.record("Provisioning with stale ownership evidence")
+        }
+      }
+    }
+    #expect(failure.description.contains("Unexpected SQLite sidecar"))
+    #expect(try Data(contentsOf: URL(filePath: sidecar)) == wal)
+    try FileManager.default.removeItem(atPath: sidecar)
+    #expect(try registry.record(id: id)?.adverseHistory == .deletion)
+  }
+
+  @Test func resolvingLockIdentityDoesNotExcludeReaders() throws {
+    struct Contended: Error {}
+    let reader = try #require(try RegistryDatabase(directory: directory, access: .readOnly))
+    let waiting = EnvironmentRegistry(directory: directory) { throw Contended() }
+    try registry.withProvisionedEnvironment(at: owner.lastVerifiedPath) { current in
+      try reader.transaction {
+        // A still-open reader must not prevent reaching the environment lock.
+        let stored = try reader.record(id: current.id)
+        #expect(stored == current)
+        #expect(throws: Contended.self) {
+          try waiting.recordAdverseHistory(.deletion, for: current.id)
+        }
+      }
+    }
+  }
+
   @Test func straySharedMemoryBlocksAccessBeforeSQLiteRuns() throws {
     try Data([1, 2, 3]).write(to: URL(filePath: file.string + "-shm"))
     try FileManager.default.setAttributes(
@@ -176,7 +291,7 @@ final class RegistryDatabaseTests {
     let query = "SELECT * FROM environments"
     try #require(sqlite3_exec(blocker, "BEGIN; " + query, nil, nil, nil) == SQLITE_OK)
     let writer = Task.detached {
-      if reconciling { return try store.reconcile(original, at: path) }
+      if reconciling { return try store.reconcile(original, at: path, resolveLiveUse: {}) }
       return try store.provision(at: path)
     }
 

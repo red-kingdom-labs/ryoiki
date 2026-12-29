@@ -39,6 +39,15 @@ final class EnvironmentRegistryTests {
     try Data(contentsOf: URL(filePath: file.string))
   }
 
+  private func checkRegistryFiles(for owner: EnvironmentRecord) throws {
+    let lock = "\(owner.identity.volumeID)-\(owner.identity.fileID).lock"
+    #expect(
+      try Set(files.contentsOfDirectory(atPath: directory.string)) == ["registry.sqlite3", lock])
+    let attributes = try files.attributesOfItem(atPath: directory.appending(lock).string)
+    #expect(attributes[.posixPermissions] as? Int == 0o600)
+    #expect(attributes[.type] as? FileAttributeType == .typeRegular)
+  }
+
   @Test(arguments: [false, true])
   func replacementCannotBypassClaimByChangingCase(ofParent: Bool) throws {
     let original = ofParent ? root.appending("child") : root
@@ -58,7 +67,7 @@ final class EnvironmentRegistryTests {
         try WorkspaceDiscovery.findRoot(from: replacement, isRegistered: registry.isRegistered)
       }
       try configure(replacement)
-      try registry.detach(owner)
+      try registry.detach(owner, resolveLiveUse: {})
     }
     #expect(try registry.lookup(at: replacement) == .startFresh)
     #expect(try registry.provision(at: replacement).id != owner.id)
@@ -75,10 +84,10 @@ final class EnvironmentRegistryTests {
 
     #expect(try registry.lookup(at: renamed) == .reconcile(owner))
     #expect(throws: RegistryError.self) { try registry.provision(at: renamed) }
-    try registry.detach(owner)
+    try registry.detach(owner, resolveLiveUse: {})
     let detached = try #require(try registry.record(id: owner.id))
     #expect(try registry.lookup(at: renamed) == .reconcile(detached))
-    let confirmed = try registry.reconcile(detached, at: renamed)
+    let confirmed = try registry.reconcile(detached, at: renamed, resolveLiveUse: {})
     #expect(confirmed.id == owner.id)
     #expect(confirmed.lastVerifiedPath == renamed)
     #expect(try registry.lookup(at: renamed) == .reuse(confirmed))
@@ -94,7 +103,7 @@ final class EnvironmentRegistryTests {
     try configure(root)
     #expect(try registry.lookup(at: alternate) == .refuse(.claimedPath(owner.id)))
     #expect(throws: RegistryError.self) { try registry.provision(at: alternate) }
-    try registry.detach(owner)
+    try registry.detach(owner, resolveLiveUse: {})
     let replacement = try registry.provision(at: alternate)
     #expect(replacement.lastVerifiedPath == root)
     #expect(try registry.lookup(at: root) == .reuse(replacement))
@@ -107,15 +116,38 @@ final class EnvironmentRegistryTests {
     try files.createSymbolicLink(atPath: alias.string, withDestinationPath: moved.string)
 
     #expect(try registry.lookup(at: alias) == .reconcile(owner))
-    #expect(throws: RegistryError.self) { try registry.reconcile(owner, at: alias) }
+    #expect(throws: RegistryError.self) {
+      try registry.reconcile(owner, at: alias, resolveLiveUse: {})
+    }
     #expect(try registry.record(id: owner.id) == owner)
 
     let destination = FilePath("/System/Volumes/Data" + moved.string)
     #expect(try WorkspaceDiscovery.physicalPath(of: destination) == destination)
-    let confirmed = try registry.reconcile(owner, at: destination)
+    let confirmed = try registry.reconcile(owner, at: destination, resolveLiveUse: {})
     #expect(confirmed.id == owner.id)
     #expect(confirmed.lastVerifiedPath == moved)
     #expect(try registry.lookup(at: alias) == .reuse(confirmed))
+  }
+
+  @Test func invalidConfirmationCannotCreateOrWaitForAnUnrelatedLock() throws {
+    struct UnexpectedWait: Error {}
+    let owner = try registry.provision(at: root)
+    try configure(moved)
+    #expect(throws: RegistryError.self) {
+      try registry.reconcile(owner, at: moved, resolveLiveUse: {})
+    }
+    try checkRegistryFiles(for: owner)
+
+    let alias = sandbox.appending("alias")
+    try files.createSymbolicLink(atPath: alias.string, withDestinationPath: root.string)
+    let store = EnvironmentRegistry(directory: directory) { throw UnexpectedWait() }
+    for path in [moved, alias] {
+      try registry.withProvisionedEnvironment(at: path) { _ -> Void in
+        #expect(throws: RegistryError.self) {
+          try store.reconcile(owner, at: path, resolveLiveUse: {})
+        }
+      }
+    }
   }
 
   @Test func movedEntryNoLongerMatchesThePinnedSpelling() throws {
@@ -145,7 +177,7 @@ final class EnvironmentRegistryTests {
     try db.transaction { try db.insert(record) }
     #expect(try registry.lookup(at: composed) == .refuse(.claimedPath(record.id)))
     #expect(throws: RegistryError.self) { try registry.provision(at: composed) }
-    try registry.detach(record)
+    try registry.detach(record, resolveLiveUse: {})
     #expect(try registry.lookup(at: composed) == .startFresh)
   }
 
@@ -157,7 +189,9 @@ final class EnvironmentRegistryTests {
     try files.createSymbolicLink(atPath: root.string, withDestinationPath: moved.string)
     let destination = moved.appending("child")
     #expect(try registry.lookup(at: destination) == .refuse(.unverifiedFormerLocation(owner.id)))
-    #expect(throws: RegistryError.self) { try registry.reconcile(owner, at: destination) }
+    #expect(throws: RegistryError.self) {
+      try registry.reconcile(owner, at: destination, resolveLiveUse: {})
+    }
   }
 
   @Test func regularFileReplacingFormerAncestorLeavesOldNameAbsent() throws {
@@ -175,15 +209,15 @@ final class EnvironmentRegistryTests {
     let b = try registry.provision(at: moved)
     try #require(renamex_np(root.string, moved.string, UInt32(RENAME_SWAP)) == 0)
 
-    try registry.detach(a)
+    try registry.detach(a, resolveLiveUse: {})
     #expect(try registry.lookup(at: moved) == .refuse(.conflictingOwners))
-    try registry.detach(b)
+    try registry.detach(b, resolveLiveUse: {})
     let detachedA = try #require(try registry.record(id: a.id))
     let detachedB = try #require(try registry.record(id: b.id))
     #expect(try registry.lookup(at: root) == .reconcile(detachedB))
     #expect(try registry.lookup(at: moved) == .reconcile(detachedA))
-    #expect(try registry.reconcile(detachedA, at: moved).id == a.id)
-    #expect(try registry.reconcile(detachedB, at: root).id == b.id)
+    #expect(try registry.reconcile(detachedA, at: moved, resolveLiveUse: {}).id == a.id)
+    #expect(try registry.reconcile(detachedB, at: root, resolveLiveUse: {}).id == b.id)
   }
 
   @Test func unregisteredDiscoverySkipsIdentityChecksOnUnsupportedVolumes() throws {
@@ -281,8 +315,89 @@ final class EnvironmentRegistryTests {
       for try await id in group { ids.insert(id) }
       return ids
     }
-    #expect(ids.count == 1)
-    #expect(try files.contentsOfDirectory(atPath: directory.string) == ["registry.sqlite3"])
+    let owner = try #require(try registry.lookup(at: root).automaticOwner(at: root))
+    #expect(ids == [owner.id])
+    try checkRegistryFiles(for: owner)
+  }
+
+  @Test func failedRuntimeOperationReleasesLockAndPreservesOwnerForRetry() throws {
+    struct Interrupted: Error {}
+    let store = EnvironmentRegistry(directory: directory) {
+      throw RegistryError("The previous operation still holds the lock.")
+    }
+    var initial: EnvironmentRecord?
+    #expect(throws: Interrupted.self) {
+      try store.withProvisionedEnvironment(at: self.root) { owner in
+        initial = owner
+        #expect(try store.record(id: owner.id) == owner)
+        throw Interrupted()
+      }
+    }
+
+    let retry = try store.withProvisionedEnvironment(at: root) { $0 }
+    #expect(retry == initial)
+  }
+
+  @Test func executedHelperCannotKeepTheEnvironmentLocked() throws {
+    // Use posix_spawn directly so the launcher does not close descriptors for us.
+    var arguments = [strdup("sleep"), strdup("15"), nil]
+    defer { for argument in arguments { free(argument) } }
+    var environment: [UnsafeMutablePointer<CChar>?] = [nil]
+    var child: pid_t = 0
+    defer {
+      if child > 0 {
+        kill(child, SIGKILL)
+        waitpid(child, nil, 0)
+      }
+    }
+
+    let original = try registry.withProvisionedEnvironment(at: root) { owner in
+      var pid: pid_t = 0
+      let result = posix_spawn(&pid, "/bin/sleep", nil, nil, &arguments, &environment)
+      try #require(result == 0)
+      child = pid
+      return owner
+    }
+    let next = EnvironmentRegistry(directory: directory) {
+      throw RegistryError("The helper inherited the environment lock.")
+    }
+    #expect(try next.provision(at: root) == original)
+    if waitpid(child, nil, WNOHANG) != 0 {
+      child = 0
+      Issue.record("The helper exited before the next caller acquired the lock.")
+    }
+  }
+
+  @Test func replacementDuringRuntimeCannotReportSuccess() throws {
+    let original = try registry.provision(at: root)
+    #expect(throws: RegistryError.self) {
+      try self.registry.withProvisionedEnvironment(at: self.root) { _ in
+        try self.files.moveItem(atPath: self.root.string, toPath: self.moved.string)
+        try self.configure(self.root)
+      }
+    }
+    #expect(try registry.record(id: original.id) == original)
+    #expect(try registry.lookup(at: root) == .refuse(.claimedPath(original.id)))
+  }
+
+  @Test(arguments: ["public", "symlink", "hardlink"])
+  func unsafeLockFileBlocksMutationButNotLookup(kind: String) throws {
+    let owner = try registry.provision(at: root)
+    let lock = directory.appending("\(owner.identity.volumeID)-\(owner.identity.fileID).lock")
+    let other = sandbox.appending("other")
+    switch kind {
+    case "symlink":
+      try files.moveItem(atPath: lock.string, toPath: other.string)
+      try files.createSymbolicLink(atPath: lock.string, withDestinationPath: other.string)
+    case "hardlink":
+      try files.linkItem(atPath: lock.string, toPath: other.string)
+    default:
+      try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: lock.string)
+    }
+
+    #expect(throws: RegistryError.self) { try registry.provision(at: root) }
+    #expect(throws: RegistryError.self) { try registry.detach(owner, resolveLiveUse: {}) }
+    #expect(try registry.lookup(at: root) == .reuse(owner))
   }
 
   @Test func onlyProvisioningCreatesPrivateStateAndReopeningPreservesIt() throws {
@@ -304,7 +419,7 @@ final class EnvironmentRegistryTests {
     #expect(try reopened.lookup(at: root) == .reuse(owner))
     #expect(try reopened.provision(at: root) == owner)
     #expect(try databaseBytes() == original)
-    #expect(try files.contentsOfDirectory(atPath: directory.string) == ["registry.sqlite3"])
+    try checkRegistryFiles(for: owner)
     #expect(try files.subpathsOfDirectory(atPath: root.string) == ["ryoiki.toml"])
   }
 
@@ -332,12 +447,14 @@ final class EnvironmentRegistryTests {
     #expect(throws: RegistryError.self) { try registry.provision(at: moved) }
     #expect(try databaseBytes() == original)
 
-    let confirmed = try registry.reconcile(owner, at: moved)
+    let confirmed = try registry.reconcile(owner, at: moved, resolveLiveUse: {})
     #expect(confirmed.id == owner.id)
     #expect(confirmed.lastVerifiedPath == moved)
     #expect(try registry.lookup(at: moved) == .reuse(confirmed))
-    #expect(throws: RegistryError.self) { try registry.detach(owner) }
-    #expect(throws: RegistryError.self) { try registry.reconcile(owner, at: moved) }
+    #expect(throws: RegistryError.self) { try registry.detach(owner, resolveLiveUse: {}) }
+    #expect(throws: RegistryError.self) {
+      try registry.reconcile(owner, at: moved, resolveLiveUse: {})
+    }
     #expect(try registry.record(id: owner.id) == confirmed)
   }
 
@@ -349,11 +466,13 @@ final class EnvironmentRegistryTests {
     let original = try databaseBytes()
     #expect(try registry.lookup(at: root) == .refuse(.claimedPath(owner.id)))
     #expect(throws: RegistryError.self) { try registry.provision(at: root) }
-    #expect(throws: RegistryError.self) { try registry.reconcile(owner, at: root) }
+    #expect(throws: RegistryError.self) {
+      try registry.reconcile(owner, at: root, resolveLiveUse: {})
+    }
     #expect(try registry.lookup(at: moved) == .reconcile(owner))
     #expect(try databaseBytes() == original)
 
-    try registry.detach(owner)
+    try registry.detach(owner, resolveLiveUse: {})
     let detached = try #require(try registry.record(id: owner.id))
     #expect(!detached.active)
     #expect(detached.lastVerifiedPath == root)
@@ -361,7 +480,7 @@ final class EnvironmentRegistryTests {
     let replacement = try registry.provision(at: root)
     #expect(replacement.id != owner.id)
     #expect(try registry.lookup(at: moved) == .reconcile(detached))
-    #expect(try registry.reconcile(detached, at: moved).id == owner.id)
+    #expect(try registry.reconcile(detached, at: moved, resolveLiveUse: {}).id == owner.id)
     #expect(try registry.lookup(at: root) == .reuse(replacement))
   }
 
@@ -373,7 +492,9 @@ final class EnvironmentRegistryTests {
     try #require(renamex_np(root.string, moved.string, UInt32(RENAME_SWAP)) == 0)
     #expect(try registry.lookup(at: root) == .refuse(.conflictingOwners))
     #expect(try registry.lookup(at: moved) == .refuse(.conflictingOwners))
-    #expect(throws: RegistryError.self) { try registry.reconcile(first, at: moved) }
+    #expect(throws: RegistryError.self) {
+      try registry.reconcile(first, at: moved, resolveLiveUse: {})
+    }
     #expect(throws: RegistryError.self) { try registry.provision(at: root) }
     #expect(try databaseBytes() == original)
   }
@@ -393,15 +514,17 @@ final class EnvironmentRegistryTests {
     let db = try #require(try RegistryDatabase(directory: directory, access: .write))
     try db.transaction { try db.insert(claim) }
     #expect(try registry.lookup(at: moved) == .refuse(.unverifiedFormerLocation(owner.id)))
-    #expect(throws: RegistryError.self) { try registry.reconcile(owner, at: moved) }
-    try registry.detach(claim)
+    #expect(throws: RegistryError.self) {
+      try registry.reconcile(owner, at: moved, resolveLiveUse: {})
+    }
+    try registry.detach(claim, resolveLiveUse: {})
     #expect(try registry.lookup(at: moved) == .reconcile(owner))
   }
 
   @Test func adverseHistoryOfActiveReplacementBlocksReconciliation() throws {
     let owner = try registry.provision(at: root)
     try files.moveItem(atPath: root.string, toPath: moved.string)
-    try registry.detach(owner)
+    try registry.detach(owner, resolveLiveUse: {})
     let detached = try #require(try registry.record(id: owner.id))
     try configure(root)
     let replacement = try registry.provision(at: root)
@@ -409,7 +532,9 @@ final class EnvironmentRegistryTests {
 
     try registry.recordAdverseHistory(.deletion, for: replacement.id)
     #expect(try registry.lookup(at: moved) == .refuse(.unverifiedFormerLocation(owner.id)))
-    #expect(throws: RegistryError.self) { try registry.reconcile(detached, at: moved) }
+    #expect(throws: RegistryError.self) {
+      try registry.reconcile(detached, at: moved, resolveLiveUse: {})
+    }
     #expect(try registry.record(id: owner.id) == detached)
   }
 
@@ -421,7 +546,9 @@ final class EnvironmentRegistryTests {
     if target == "unregistered" { try configure(sandbox.appending(target)) }
     try files.createSymbolicLink(atPath: root.string, withDestinationPath: target)
     #expect(try registry.lookup(at: moved) == .refuse(.unverifiedFormerLocation(owner.id)))
-    #expect(throws: RegistryError.self) { try registry.reconcile(owner, at: moved) }
+    #expect(throws: RegistryError.self) {
+      try registry.reconcile(owner, at: moved, resolveLiveUse: {})
+    }
     #expect(try databaseBytes() == original)
   }
 
@@ -430,7 +557,7 @@ final class EnvironmentRegistryTests {
     try registry.recordAdverseHistory(.deletion, for: owner.id)
     #expect(try registry.lookup(at: root) == .refuse(.adverseHistory(owner.id)))
     let flagged = try #require(try registry.record(id: owner.id))
-    try registry.detach(flagged)
+    try registry.detach(flagged, resolveLiveUse: {})
     try registry.recordAdverseHistory([.rollback, .idReuse], for: owner.id)
 
     try files.moveItem(atPath: root.string, toPath: moved.string)
@@ -438,7 +565,9 @@ final class EnvironmentRegistryTests {
     #expect(detached.adverseHistory == [.deletion, .rollback, .idReuse])
     let original = try databaseBytes()
     #expect(try registry.lookup(at: moved) == .refuse(.adverseHistory(owner.id)))
-    #expect(throws: RegistryError.self) { try registry.reconcile(detached, at: moved) }
+    #expect(throws: RegistryError.self) {
+      try registry.reconcile(detached, at: moved, resolveLiveUse: {})
+    }
     #expect(throws: RegistryError.self) { try registry.provision(at: moved) }
     #expect(try databaseBytes() == original)
   }
@@ -485,17 +614,19 @@ final class EnvironmentRegistryTests {
           }
         case .detach:
           if active {
-            try registry.detach(current)
+            try registry.detach(current, resolveLiveUse: {})
             active = false
           } else {
-            #expect(throws: RegistryError.self) { try registry.detach(current) }
+            #expect(throws: RegistryError.self) { try registry.detach(current, resolveLiveUse: {}) }
           }
         case .reconcile:
           if !active && !deleted {
-            #expect(try registry.reconcile(current, at: path) == initial)
+            #expect(try registry.reconcile(current, at: path, resolveLiveUse: {}) == initial)
             active = true
           } else {
-            #expect(throws: RegistryError.self) { try registry.reconcile(current, at: path) }
+            #expect(throws: RegistryError.self) {
+              try registry.reconcile(current, at: path, resolveLiveUse: {})
+            }
           }
         case .recordDeletion:
           try registry.recordAdverseHistory(.deletion, for: initial.id)

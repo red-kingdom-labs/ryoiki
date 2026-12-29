@@ -29,7 +29,7 @@
 ## Build and test
 
 Ryoiki targets Apple silicon Macs running macOS 26 or later. Local builds
-and tests use the active Swift toolchain. Install full Xcode with Swift 6.2
+and tests use the active Swift toolchain. Install full Xcode with Swift 6.3
 or later and the macOS 26 SDK or later. Open Xcode to complete setup, then
 select that installation under **Settings → Locations → Command Line Tools**.
 
