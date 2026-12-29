@@ -1,6 +1,7 @@
 // Copyright 2026 Red Kingdom Labs LLC
 // SPDX-License-Identifier: Apache-2.0
 
+import Darwin
 import Foundation
 import System
 import Testing
@@ -37,11 +38,24 @@ final class AppleContainerCommandTests {
     }
   }
 
-  @Test func skipsDirectoriesAndFollowsExecutableSymlinks() throws {
-    let earlier = directory.appending("earlier")
-    try FileManager.default.createDirectory(
-      atPath: earlier.appending("container").string, withIntermediateDirectories: true)
-    let command = AppleContainerCommand(searchPath: "\(earlier):\(directory)")
+  @Test func selectsFirstExecutableFileOnPathIncludingSymlinks() throws {
+    let files = FileManager.default
+    let folder = directory.appending("folder")
+    let nonExecutable = directory.appending("nonExecutable")
+    let fallback = directory.appending("fallback")
+    try files.createDirectory(
+      atPath: folder.appending("container").string, withIntermediateDirectories: true)
+    try files.createDirectory(atPath: nonExecutable.string, withIntermediateDirectories: false)
+    try #require(
+      files.createFile(
+        atPath: nonExecutable.appending("container").string, contents: Data(),
+        attributes: [.posixPermissions: 0o644]))
+    try files.createDirectory(atPath: fallback.string, withIntermediateDirectories: false)
+    try files.createSymbolicLink(
+      atPath: fallback.appending("container").string, withDestinationPath: "/usr/bin/false")
+
+    let command = AppleContainerCommand(
+      searchPath: "\(folder):\(nonExecutable):\(directory):\(fallback)")
     let result = try command.run(["-c", "printf found"])
     #expect(result.status == 0)
     #expect(result.stdout == Data("found".utf8))
@@ -61,7 +75,24 @@ final class AppleContainerCommandTests {
   @Test func reportsSignalAndStderr() {
     let command = AppleContainerCommand(searchPath: directory.string)
     #expect(throws: ContainerRuntimeError("container received signal \(SIGKILL). interrupted")) {
-      try command.run(["-c", "printf interrupted >&2; kill -KILL $$"])
+      try command.run(["-c", "printf '  interrupted \\n' >&2; kill -KILL $$"])
+    }
+  }
+
+  @Test func commandCannotReadCallerInput() async throws {
+    // Give the caller real input even if the test runner itself has stdin closed.
+    _ = try await #require(processExitsWith: .success) { [path = directory.string as String] in
+      alarm(10)
+      let input = Pipe()
+      let bytes = Data("caller input\n".utf8)
+      try input.fileHandleForWriting.write(contentsOf: bytes)
+      try input.fileHandleForWriting.close()
+      try #require(dup2(input.fileHandleForReading.fileDescriptor, STDIN_FILENO) == STDIN_FILENO)
+
+      let result = try AppleContainerCommand(searchPath: path).run(["-c", "/bin/cat"])
+      try #require(result.status == 0)
+      try #require(result.stdout.isEmpty)
+      try #require(try input.fileHandleForReading.readToEnd() == bytes)
     }
   }
 

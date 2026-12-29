@@ -23,11 +23,14 @@ struct AppleContainerRuntimeTests {
     Output(status: status, stdout: Data(json.utf8), stderr: stderr)
   }
 
-  private func service(client: String = "1.7.1", server: String = "1.7.1") -> Output {
+  private func service(
+    client: String = "1.7.1", server: String = "1.7.1", state: String = "running",
+    exitStatus: Int32 = 0, stderr: String = ""
+  ) -> Output {
     output(
       """
-      {"status":"running","client":{"version":"\(client)"},"server":{"version":"\(server)"}}
-      """)
+      {"status":"\(state)","client":{"version":"\(client)"},"server":{"version":"\(server)"}}
+      """, status: exitStatus, stderr: stderr)
   }
 
   private var ready: Output { service() }
@@ -44,12 +47,15 @@ struct AppleContainerRuntimeTests {
       """
   }
 
-  private func container(inventory: Output) -> LinuxContainer {
-    let runtime = AppleContainerRuntime { arguments in
-      if arguments == status { return ready }
-      #expect(arguments == list)
-      return inventory
-    }
+  private func container(inventory: Output, onDiagnostic: @escaping (String) -> Void = { _ in })
+    -> LinuxContainer
+  {
+    let runtime = AppleContainerRuntime(
+      run: { arguments in
+        if arguments == status { return ready }
+        #expect(arguments == list)
+        return inventory
+      }, onDiagnostic: onDiagnostic)
     return LinuxContainer(id: id, runtime: runtime)
   }
 
@@ -72,8 +78,10 @@ struct AppleContainerRuntimeTests {
       #"{"id":"x","configuration":{"id":"y","labels":{}},"status":{"state":"stopped"}}"#
     let invalid = [
       "", "[", "{}", "[{}]", "[\(mismatched)]", "[\(stopped),{}]",
-      "[\(entry("starting"))]", "[\(stopped),\(stopped)]",
+      "[\(stopped),\(mismatched)]", "[\(stopped),\(entry("running", name: "", labels: ""))]",
+      "[\(entry("starting"))]", "[\(entry("STOPPED"))]", "[\(stopped),\(stopped)]",
       "[\(entry("running", name: "other"))]", "[\(entry("stopped", label: "foreign"))]",
+      "[\(entry("running", name: "other", label: label.uppercased()))]",
       "[\(entry("stopped", name: name.uppercased(), label: "foreign"))]",
       "[\(entry("stopped", name: name.uppercased()))]",
       "[\(entry("stopped", label: label.uppercased()))]",
@@ -97,11 +105,34 @@ struct AppleContainerRuntimeTests {
     }
   }
 
+  @Test func colonOutsideAnObjectFailsWithoutCrashing() async throws {
+    _ = try await #require(processExitsWith: .success) {
+      let fixtures = try AppleContainerRuntimeTests()
+      let subject = fixtures.container(inventory: fixtures.output(#"["key":1]"#))
+      guard case .indeterminate = subject.inspect() else {
+        Issue.record("Expected malformed inventory to be rejected")
+        return
+      }
+    }
+  }
+
+  @Test func utf16InventoryCannotAuthorizeCreation() throws {
+    let bytes = try #require("[]".data(using: .utf16LittleEndian))
+    let subject = container(inventory: Output(status: 0, stdout: bytes, stderr: ""))
+    guard case .indeterminate(let error) = subject.inspect() else {
+      Issue.record("Treated UTF-16 inventory as an empty list")
+      return
+    }
+    #expect(throws: error) { try subject.create(image: "alpine") }
+  }
+
   @Test func quotedPunctuationAndKeysInSeparateObjectsAreUnambiguous() {
     let labels = #""message":"\"key\": { \"key\": \"value\" }\\","key":"value""#
     let first = entry("stopped", name: "first", labels: labels)
     let second = entry("running", name: "second", labels: labels)
-    let inventory = output("[\(first),\(second),\(entry("running"))]")
+    // A single escaped quote must not expose the following brace to the key scanner.
+    let oddQuote = entry("running", name: "third", labels: #""note":"one \" {""#)
+    let inventory = output("[\(first),\(second),\(oddQuote),\(entry("running"))]")
     #expect(container(inventory: inventory).inspect() == .running)
   }
 
@@ -109,25 +140,29 @@ struct AppleContainerRuntimeTests {
     var warnings: [String] = []
     let runtime = AppleContainerRuntime(
       run: { arguments in
-        if arguments == status { return ready }
+        if arguments == status { return service(stderr: "status warning") }
         if arguments == list { return output("[]", stderr: "list\nwarning") }
         return output(name, stderr: "create warning")
       },
       onDiagnostic: { warnings.append($0) })
     try LinuxContainer(id: id, runtime: runtime).create(image: "alpine")
-    #expect(warnings == [#"list\nwarning"#, "create warning"])
+    #expect(warnings == ["status warning", #"list\nwarning"#, "create warning"])
 
+    warnings.removeAll()
     let malformed = output(#"[{"env":"SECRET"}]"#, stderr: "incomplete inventory")
-    guard case .indeterminate(let error) = container(inventory: malformed).inspect() else {
+    let subject = container(inventory: malformed) { warnings.append($0) }
+    guard case .indeterminate(let error) = subject.inspect() else {
       Issue.record("Trusted malformed inventory")
       return
     }
     #expect(error.description.contains("incomplete inventory"))
     #expect(!error.description.contains("SECRET"))
+    #expect(warnings.isEmpty)
   }
 
   @Test func failedListOverridesValidJSONAndKeepsDiagnostics() {
-    for json in ["[]", "[\(entry("stopped"))]"] {
+    let other = entry("running", name: "other", labels: #""token":"SECRET""#)
+    for json in ["[]", "[\(entry("stopped"))]", "[\(other)]"] {
       let subject = container(inventory: output(json, status: 7, stderr: "lost\n\u{1B}[2Kservice"))
       guard case .indeterminate(let error) = subject.inspect() else {
         Issue.record("Trusted failed list")
@@ -135,9 +170,28 @@ struct AppleContainerRuntimeTests {
       }
       #expect(error.description.contains("status 7"))
       #expect(error.description.contains(#"lost\n\u{1B}[2Kservice"#))
+      #expect(!error.description.contains("SECRET"))
       #expect(throws: error) { try subject.create(image: "alpine") }
       #expect(throws: error) { try subject.remove() }
     }
+  }
+
+  @Test func unexpectedRunnerErrorsBlockChanges() {
+    struct ReadFailure: Error {}
+    let runtime = AppleContainerRuntime { arguments in
+      if arguments == status { return ready }
+      #expect(arguments == list)
+      throw ReadFailure()
+    }
+    let subject = LinuxContainer(id: id, runtime: runtime)
+    guard case .indeterminate(let error) = subject.inspect() else {
+      Issue.record("Trusted inventory after a read failure")
+      return
+    }
+    #expect(error.description.contains(id.uuidString))
+    #expect(error.description.contains("ReadFailure"))
+    #expect(throws: error) { try subject.create(image: "alpine") }
+    #expect(throws: error) { try subject.remove() }
   }
 
   private func rejectedService(_ response: Output) -> String {
@@ -155,6 +209,20 @@ struct AppleContainerRuntimeTests {
     return error.description
   }
 
+  @Test func serviceRequiresBothSuccessfulExitAndRunningState() {
+    let failed = service(exitStatus: 7, stderr: "status unavailable")
+    let message = rejectedService(failed)
+    #expect(message.contains("exit 7"))
+    #expect(message.contains("status unavailable"))
+
+    for state in ["stopped", "Running"] {
+      let message = rejectedService(service(state: state))
+      #expect(
+        message
+          == "'container system status' reported \(state) (exit 0). Run 'container system start'.")
+    }
+  }
+
   @Test func unavailableOrAmbiguousServiceStopsBeforeListing() {
     let duplicateStatus = """
       {"status":"running","status":"stopped","client":{"version":"1.7.1"},
@@ -168,7 +236,7 @@ struct AppleContainerRuntimeTests {
       (output(#"{"status":"unregistered"}"#, status: 1), "container system start"),
       (output(#"{"status":"stopped"}"#), "container system start"),
       (output("", status: 1, stderr: "connection refused"), "container system start"),
-      (output("invalid"), "1.4.1"),
+      (output(#"{"private":"SECRET"}"#), "1.4.1"),
       (output(duplicateStatus), "container system status"),
       (output(duplicateVersion), "container system status"),
       (output(#"{"status":"running","server":{"version":"1.7.1"}}"#), "client"),
@@ -177,6 +245,7 @@ struct AppleContainerRuntimeTests {
     for (response, hint) in cases {
       let message = rejectedService(response)
       #expect(message.contains(hint))
+      #expect(!message.contains("SECRET"))
       if !response.stderr.isEmpty { #expect(message.contains(response.stderr)) }
     }
   }
@@ -203,7 +272,7 @@ struct AppleContainerRuntimeTests {
 
   @Test(arguments: [
     "0.9.0", "1.3.1", "1.4.0", "2.0.0", "1.7", "1.7.1-rc.1", "1..1", "1.-0.1", "1.+7.1",
-    "1.7.-0", "1.7.+1", "1.7.１",
+    "1.7.-0", "1.7.+1", "1.7.１", "1x7.1", "1.7x1",
   ])
   func invalidVersionsDistinguishUpgradeFromRestart(version: String) {
     let client = rejectedService(service(client: version))
@@ -234,16 +303,19 @@ struct AppleContainerRuntimeTests {
     let create = [
       "create", "--name", name, "--label", "io.ryoiki.container-id=\(label)", "--", "image",
     ]
-    #expect(throws: ContainerRuntimeError("container create exited with status 9. runtime failure"))
-    {
+    func failure(_ command: String) -> ContainerRuntimeError {
+      ContainerRuntimeError("container \(command) exited with status 9. runtime failure")
+    }
+
+    #expect(throws: failure("create")) {
       try subject.create(image: "image", arguments: arguments)
     }
     inventory = output("[\(entry("stopped"))]")
-    #expect(throws: ContainerRuntimeError.self) { try subject.start() }
+    #expect(throws: failure("start")) { try subject.start() }
     inventory = output("[\(entry("running"))]")
-    #expect(throws: ContainerRuntimeError.self) { try subject.stop() }
+    #expect(throws: failure("stop")) { try subject.stop() }
     inventory = output("[\(entry("stopped"))]")
-    #expect(throws: ContainerRuntimeError.self) { try subject.remove() }
+    #expect(throws: failure("delete")) { try subject.remove() }
 
     #expect(
       commands == [
