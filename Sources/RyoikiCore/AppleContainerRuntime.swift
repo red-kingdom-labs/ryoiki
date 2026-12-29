@@ -56,32 +56,48 @@ struct AppleContainerRuntime: ContainerRuntime {
       let version: String
 
       var supported: Bool {
-        let parts = version.split(separator: ".", omittingEmptySubsequences: false)
-        return parts.count == 3 && parts[0] == "1" && parts.allSatisfy { UInt($0) != nil }
+        guard let match = version.wholeMatch(of: #/1\.([0-9]+)\.([0-9]+)/#),
+          let minor = UInt(match.1), let patch = UInt(match.2)
+        else { return false }
+        return (minor, patch) >= (4, 1)
       }
     }
 
     let status: String
     let client: Component?
     let server: Component?
+
+    // Older clients report only the server version, at the top level.
+    let apiServerVersion: String?
   }
 
   private func checkService() throws {
     let output = try run(["system", "status", "--format", "json"])
-    let service = try? JSONDecoder().decode(Service.self, from: output.stdout)
-    let update = "Install Apple's container 1.x and run 'container system start'."
-    guard output.status == 0, let service, service.status == "running" else {
-      let status = service?.status ?? "unknown"
-      let hint = service == nil ? update : "Run 'container system start'."
-      throw output.failure("container system status: \(status) (exit \(output.status)). \(hint)")
+    let requirement = "1.4.1 or later in the 1.x series"
+
+    guard let service = output.decode(Service.self) else {
+      throw output.failure(
+        "Cannot verify 'container system status' (exit \(output.status)). "
+          + "Check for Apple's container \(requirement) and run 'container system start'.")
+    }
+    guard output.status == 0, service.status == "running" else {
+      throw output.failure(
+        "'container system status' reported \(service.status) (exit \(output.status)). "
+          + "Run 'container system start'.")
     }
 
-    guard let client = service.client, let server = service.server,
-      client.supported, server.supported
-    else {
+    let stop = "Run 'container system stop' (this stops all running containers)."
+    let server = service.server?.version ?? service.apiServerVersion ?? "unknown"
+    guard service.client?.supported == true else {
       let client = service.client?.version ?? "unknown"
-      let server = service.server?.version ?? "unknown"
-      throw output.failure("Incompatible container client \(client) or server \(server). \(update)")
+      throw output.failure(
+        "Incompatible container client \(client) (server \(server)). \(stop) "
+          + "Install Apple's container \(requirement), then run 'container system start'.")
+    }
+    guard service.server?.supported == true else {
+      throw output.failure(
+        "Incompatible container server \(server). Expected \(requirement). \(stop) "
+          + "Then run 'container system start' to load the installed server.")
     }
     reportDiagnostics(in: output)
   }
@@ -104,7 +120,7 @@ struct AppleContainerRuntime: ContainerRuntime {
   private func state(of id: UUID, in output: AppleContainerCommand.Output) throws -> ContainerState
   {
     // Inventory can contain environment secrets. Never echo the JSON in diagnostics.
-    guard let entries = try? JSONDecoder().decode([Entry].self, from: output.stdout),
+    guard let entries = output.decode([Entry].self),
       entries.allSatisfy({ !$0.id.isEmpty && $0.id == $0.configuration.id })
     else {
       throw output.failure(
@@ -146,5 +162,51 @@ struct AppleContainerRuntime: ContainerRuntime {
       throw output.failure("container \(arguments[0]) exited with status \(output.status).")
     }
     return output
+  }
+}
+
+extension AppleContainerCommand.Output {
+  /// JSONDecoder silently picks one value for repeated keys. Check the UTF-8 wire
+  /// format first so conflicting identities or service versions cannot disappear.
+  fileprivate func decode<Value: Decodable>(_ type: Value.Type) -> Value? {
+    // Reject raw NULs so Foundation cannot interpret the bytes as UTF-16 or UTF-32.
+    guard !stdout.contains(0), hasUniqueKeys() else { return nil }
+    return try? JSONDecoder().decode(type, from: stdout)
+  }
+
+  private func hasUniqueKeys() -> Bool {
+    let decoder = JSONDecoder()
+    var objects: [Set<String>] = []
+    var lastString: Range<Data.Index>?
+    var input = stdout
+
+    // Only a colon outside a string identifies a key. Leave syntax validation
+    // and unescaping (including Unicode escapes in keys) to Foundation.
+    while let byte = input.popFirst() {
+      switch Unicode.Scalar(byte) {
+      case "{":
+        objects.append([])
+      case "}":
+        guard objects.popLast() != nil else { return false }
+      case "\"":
+        let start = input.startIndex - 1
+        while let next = input.popFirst() {
+          if next == UInt8(ascii: "\\") {
+            _ = input.popFirst()
+          } else if next == UInt8(ascii: "\"") {
+            break
+          }
+        }
+        lastString = start..<input.startIndex
+      case ":":
+        guard !objects.isEmpty, let lastString,
+          let key = try? decoder.decode(String.self, from: stdout[lastString]),
+          objects[objects.count - 1].insert(key).inserted
+        else { return false }
+      default:
+        continue
+      }
+    }
+    return objects.isEmpty
   }
 }

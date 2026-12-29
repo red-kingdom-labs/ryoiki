@@ -1,6 +1,7 @@
 // Copyright 2026 Red Kingdom Labs LLC
 // SPDX-License-Identifier: Apache-2.0
 
+import Darwin
 import Foundation
 import Synchronization
 
@@ -23,7 +24,12 @@ struct AppleContainerCommand {
     executable = searchPath.split(separator: ":")
       .filter { $0.hasPrefix("/") }
       .map { URL(filePath: String($0)).appending(path: "container") }
-      .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+      .first { candidate in
+        // stat follows executable symlinks. A searchable directory also passes X_OK.
+        var info = stat()
+        return stat(candidate.path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
+          && access(candidate.path, X_OK) == 0
+      }
   }
 
   func run(_ arguments: [String]) throws -> Output {

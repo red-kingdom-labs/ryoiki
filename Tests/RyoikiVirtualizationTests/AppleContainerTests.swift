@@ -12,12 +12,14 @@ func disposableContainer() throws {
 
   // Reinspect even if creation or startup failed after changing the service's state.
   defer {
+    let name = "ryoiki-\(container.id.uuidString.lowercased())"
     do {
       try container.stop()
       try container.remove()
-      #expect(container.inspect() == .missing)
+      let state = container.inspect()
+      #expect(state == .missing, "Check cleanup of \(name). Observed \(state).")
     } catch {
-      Issue.record("Check cleanup of container \(container.id): \(error)")
+      Issue.record("Check cleanup of \(name). \(error)")
     }
   }
 

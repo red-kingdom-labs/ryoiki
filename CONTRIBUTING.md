@@ -62,8 +62,14 @@ Check relative links and compare command examples with the CLI’s output.
 
 On an Apple silicon Mac running macOS 26 or later, install
 [Apple’s `container`](https://github.com/apple/container/releases) and make
-sure it’s on `PATH`. The adapter expects a 1.x client and server with JSON
-output for `system status` and `list --all`. We tested 1.7.1.
+sure it’s on `PATH`. Use a client and server from 1.4.1 through the latest
+1.x release. [Version 1.4.1](https://github.com/apple/container/releases/tag/1.4.1)
+introduced the `system status` JSON fields the adapter checks. We tested 1.7.1.
+
+Before [upgrading](https://github.com/apple/container/blob/1.7.1/README.md#upgrade-or-downgrade),
+run `container system stop`. **This stops all running containers.** If you
+already upgraded and the old server is still running, stop it before
+starting the installed version.
 
 ```sh
 container system start
