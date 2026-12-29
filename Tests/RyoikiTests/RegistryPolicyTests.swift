@@ -38,6 +38,59 @@ struct RegistryPolicyTests {
     #expect(decide([owner]) == .refuse(.adverseHistory(owner.id)))
   }
 
+  @Test func formerLocationOccupantMustBeReliableDistinctAndNonConflicting() {
+    let volume = UUID()
+    let owner = WorkspaceObservation(
+      identity: WorkspaceIdentity(volumeID: volume, fileID: 1),
+      path: "/old", onStartupDataVolume: true, reliable: true
+    ).binding(id: UUID())
+    let occupant = WorkspaceObservation(
+      identity: WorkspaceIdentity(volumeID: volume, fileID: 2),
+      path: "/old", onStartupDataVolume: true, reliable: true)
+
+    func allows(
+      _ observation: WorkspaceObservation = occupant, records: [EnvironmentRecord] = [],
+      alternatePaths: Set<FilePath> = []
+    ) -> Bool {
+      RegistryPolicy.allowsFormerLocationOccupant(
+        observation, replacing: owner, records: records, alternatePaths: alternatePaths)
+    }
+
+    #expect(allows(records: [owner]))
+    #expect(
+      !allows(
+        WorkspaceObservation(
+          identity: occupant.identity, path: "/old", onStartupDataVolume: true, reliable: false)))
+    #expect(
+      !allows(
+        WorkspaceObservation(
+          identity: owner.identity, path: "/old", onStartupDataVolume: true, reliable: true)))
+
+    let matching = occupant.binding(id: UUID())
+    #expect(allows(records: [owner, matching]))
+
+    let moved = EnvironmentRecord(
+      id: matching.id, identity: occupant.identity, lastVerifiedPath: "/elsewhere",
+      onStartupDataVolume: true, active: true, adverseHistory: [])
+    #expect(!allows(records: [owner, moved]))
+
+    let detachedMoved = EnvironmentRecord(
+      id: matching.id, identity: occupant.identity, lastVerifiedPath: "/elsewhere",
+      onStartupDataVolume: true, active: false, adverseHistory: .deletion)
+    #expect(allows(records: [owner, detachedMoved]))
+
+    let adverse = EnvironmentRecord(
+      id: matching.id, identity: occupant.identity, lastVerifiedPath: "/old",
+      onStartupDataVolume: true, active: true, adverseHistory: .deletion)
+    #expect(!allows(records: [owner, adverse]))
+
+    let competingClaim = WorkspaceObservation(
+      identity: WorkspaceIdentity(volumeID: volume, fileID: 3),
+      path: "/OLD", onStartupDataVolume: true, reliable: true
+    ).binding(id: UUID())
+    #expect(!allows(records: [owner, competingClaim], alternatePaths: ["/OLD"]))
+  }
+
   @Test func swiftDecisionsMatchTheVerifiedModel() throws {
     let source = URL(filePath: #filePath)
     let fixtures = source.deletingLastPathComponent().deletingLastPathComponent()

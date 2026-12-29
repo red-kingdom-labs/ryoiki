@@ -102,8 +102,7 @@ enum RegistryPolicy {
 
     let matches = records.filter { $0.identity == observation.identity }
     let claims = records.filter {
-      $0.active
-        && ($0.lastVerifiedPath == observation.path || alternatePaths.contains($0.lastVerifiedPath))
+      $0.active && matchesPath($0, of: observation, alternatePaths: alternatePaths)
     }
     guard matches.count <= 1, claims.count <= 1 else { return .refuse(.conflictingOwners) }
 
@@ -123,5 +122,31 @@ enum RegistryPolicy {
       return .reconcile(owner)
     }
     return .reuse(owner)
+  }
+
+  /// Detached occupants no longer reserve either path. Active owners must agree
+  /// with both the occupant and its location, even after a directory swap.
+  static func allowsFormerLocationOccupant(
+    _ occupant: WorkspaceObservation, replacing owner: EnvironmentRecord,
+    records: [EnvironmentRecord], alternatePaths: Set<FilePath>
+  ) -> Bool {
+    guard occupant.reliable, occupant.identity != owner.identity else { return false }
+
+    for record in records where record.id != owner.id && record.active {
+      let claimsPath = matchesPath(record, of: occupant, alternatePaths: alternatePaths)
+      if record.identity == occupant.identity {
+        guard claimsPath, record.adverseHistory.isEmpty else { return false }
+      } else if claimsPath {
+        return false
+      }
+    }
+    return true
+  }
+
+  private static func matchesPath(
+    _ record: EnvironmentRecord, of observation: WorkspaceObservation,
+    alternatePaths: Set<FilePath>
+  ) -> Bool {
+    record.lastVerifiedPath == observation.path || alternatePaths.contains(record.lastVerifiedPath)
   }
 }

@@ -49,6 +49,14 @@ final class OpenWorkspace {
     return FilePath(platformString: name)
   }
 
+  enum PathOccupant {
+    case absent
+    case regularFile
+    case sameDirectory
+    case directory(OpenWorkspace)
+    case unverifiable
+  }
+
   /// Ask the filesystem whether a recorded spelling still names this directory.
   /// A symlink installed at the old path or in its ancestors is not a spelling change.
   func isAlternateSpelling(_ path: FilePath) throws -> Bool {
@@ -63,6 +71,26 @@ final class OpenWorkspace {
       return try other.closeAfter { try Self.canonicalPath(other) == observation.path }
     } catch let error as Errno where error.rawValue == ELOOP {
       return false
+    }
+  }
+
+  /// Inspect what currently exists at another recorded path relative to this workspace.
+  /// Absence is evidence about the name alone; callers must never record deletion from this check.
+  func occupant(at path: FilePath) throws -> PathOccupant {
+    var info = stat()
+    guard path.withPlatformString({ lstat($0, &info) }) == 0 else {
+      return errno == ENOENT || errno == ENOTDIR ? .absent : .unverifiable
+    }
+
+    switch info.st_mode & S_IFMT {
+    case S_IFREG:
+      return .regularFile
+    case S_IFDIR:
+      if try isAlternateSpelling(path) { return .sameDirectory }
+      guard let occupant = try? OpenWorkspace(path) else { return .unverifiable }
+      return .directory(occupant)
+    default:
+      return .unverifiable
     }
   }
 

@@ -1,7 +1,6 @@
 // Copyright 2026 Red Kingdom Labs LLC
 // SPDX-License-Identifier: Apache-2.0
 
-import Darwin
 import Foundation
 import System
 
@@ -149,29 +148,22 @@ public struct EnvironmentRegistry: Sendable {
     for owner: EnvironmentRecord, workspace: OpenWorkspace, in db: RegistryDatabase
   ) throws -> Bool {
     // The matching pair at the destination establishes that its volume is mounted.
-    // ENOENT is evidence about the name alone. Never record deletion from this check.
-    let path = owner.lastVerifiedPath
-    var info = stat()
-    guard path.withPlatformString({ lstat($0, &info) }) == 0 else {
-      return errno == ENOENT || errno == ENOTDIR
-    }
-    if info.st_mode & S_IFMT == S_IFREG { return true }
-    guard info.st_mode & S_IFMT == S_IFDIR else { return false }
-    if try workspace.isAlternateSpelling(path) { return true }
-    guard let occupant = try? OpenWorkspace(path) else { return false }
-    let current = occupant.observation
-    guard current.reliable, current.identity != owner.identity else { return false }
+    // Never record deletion from this check.
+    switch try workspace.occupant(at: owner.lastVerifiedPath) {
+    case .absent, .regularFile, .sameDirectory:
+      return true
+    case .unverifiable:
+      return false
+    case .directory(let occupant):
+      let current = occupant.observation
+      guard current.reliable, current.identity != owner.identity else { return false }
 
-    let records = try db.candidates(current).filter { $0.id != owner.id && $0.active }
-    let aliases = try alternatePaths(in: records, for: occupant)
-    // Detached occupants no longer reserve either path. Active owners must agree
-    // with both the occupant and its location, even after a directory swap.
-    let clear = records.allSatisfy {
-      let samePath = $0.lastVerifiedPath == current.path || aliases.contains($0.lastVerifiedPath)
-      if $0.identity == current.identity { return samePath && $0.adverseHistory.isEmpty }
-      return !samePath
+      let records = try db.candidates(current).filter { $0.id != owner.id && $0.active }
+      let aliases = try alternatePaths(in: records, for: occupant)
+      let clear = RegistryPolicy.allowsFormerLocationOccupant(
+        current, replacing: owner, records: records, alternatePaths: aliases)
+      try occupant.verify()
+      return clear
     }
-    try occupant.verify()
-    return clear
   }
 }
