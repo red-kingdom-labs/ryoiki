@@ -338,6 +338,36 @@ final class EnvironmentRegistryTests {
     #expect(retry == initial)
   }
 
+  @Test func executedHelperCannotKeepTheEnvironmentLocked() throws {
+    // Use posix_spawn directly so the launcher does not close descriptors for us.
+    var arguments = [strdup("sleep"), strdup("15"), nil]
+    defer { for argument in arguments { free(argument) } }
+    var environment: [UnsafeMutablePointer<CChar>?] = [nil]
+    var child: pid_t = 0
+    defer {
+      if child > 0 {
+        kill(child, SIGKILL)
+        waitpid(child, nil, 0)
+      }
+    }
+
+    let original = try registry.withProvisionedEnvironment(at: root) { owner in
+      var pid: pid_t = 0
+      let result = posix_spawn(&pid, "/bin/sleep", nil, nil, &arguments, &environment)
+      try #require(result == 0)
+      child = pid
+      return owner
+    }
+    let next = EnvironmentRegistry(directory: directory) {
+      throw RegistryError("The helper inherited the environment lock.")
+    }
+    #expect(try next.provision(at: root) == original)
+    if waitpid(child, nil, WNOHANG) != 0 {
+      child = 0
+      Issue.record("The helper exited before the next caller acquired the lock.")
+    }
+  }
+
   @Test func replacementDuringRuntimeCannotReportSuccess() throws {
     let original = try registry.provision(at: root)
     #expect(throws: RegistryError.self) {

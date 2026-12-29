@@ -33,6 +33,10 @@ and tests use the active Swift toolchain. Install full Xcode with Swift 6.2
 or later and the macOS 26 SDK or later. Open Xcode to complete setup, then
 select that installation under **Settings → Locations → Command Line Tools**.
 
+Use Swift 6.3 or later to run the full test suite. Swift 6.2 omits the
+[cross-process concurrency tests](Tests/RyoikiTests/EnvironmentConcurrencyTests.swift)
+because its Swift Testing exit tests cannot capture the temporary registry path.
+
 [`.xcode-version`](.xcode-version) records the reference release for CI.
 To match it locally, use [Xcode 27.3](https://developer.apple.com/download/all/?q=Xcode%2027.3)
 on [macOS 26.6 or later](https://developer.apple.com/xcode/system-requirements).
