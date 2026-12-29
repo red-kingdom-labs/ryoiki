@@ -106,6 +106,16 @@ final class OpenWorkspace {
     }
   }
 
+  /// Committing a binding can take time. Check the pinned root immediately before
+  /// handing it to the runtime and again before reporting success.
+  func withVerifiedRoot<Result>(_ operation: () throws -> Result) throws -> Result {
+    try verifyConfiguration()
+    try verify()
+    let result = try operation()
+    try verify()
+    return result
+  }
+
   func verify() throws {
     // Another copy of the volume could have appeared while we waited for the transaction.
     let current = try Self.observe(directory, fileID: observation.identity.fileID)

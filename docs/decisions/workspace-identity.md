@@ -149,8 +149,12 @@ only when no journal or sidecars exist.
 Binding changes use `BEGIN EXCLUSIVE` to wait for other readers before
 checking claims. Before commit, recheck the readable regular configuration
 relative to the open root and verify the root again. Reconciliation and
-detachment check the record the caller confirmed. Resolving live use remains the caller's
-responsibility. Neither operation creates containers or modifies source files.
+detachment require the caller to supply a `resolveLiveUse` callback. The
+registry checks the confirmed owner under the environment lock before
+invoking it. The callback must check for live resources and either resolve
+their use or throw. It runs outside SQLite transactions. The final write
+transaction rechecks the owner and any destination evidence before changing
+the binding.
 
 ### Concurrent operations
 
@@ -169,10 +173,16 @@ then read the current claims again in the transaction that changes them.
 The binding check verifies the pinned directory and configuration before
 commit. Read-only discovery and status never acquire environment locks.
 
-Use `withProvisionedEnvironment(at:_:)` for runtime work. The callback
-runs after commit with only the environment lock held. Inspect resources
-and initialize anything missing inside that callback. If a process exits
-midway, the next caller finds the same UUID and can check what completed.
+Use `withProvisionedEnvironment(at:_:)` for runtime work. When lookup
+requires confirmation, pass the exact confirmed owner and destination to
+`withProvisionedEnvironment(at:confirming:resolveLiveUse:_:)`. This keeps
+the lock across reconciliation and runtime work. On a non-startup volume
+every retry with an existing owner still requires confirmation.
+
+The runtime callback runs after commit with only the environment lock
+held. Inspect resources and initialize anything missing inside that
+callback. If a process exits midway, the next caller finds the same UUID
+and can check what completed.
 The registry rechecks the directory before and after the callback. A
 rename can still occur during the operation, so the runtime must also
 verify the source at the point of attachment.

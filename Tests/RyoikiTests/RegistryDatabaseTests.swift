@@ -63,6 +63,70 @@ final class RegistryDatabaseTests {
     return try Data(contentsOf: URL(filePath: copy.string + "-wal"))
   }
 
+  @Test func confirmedRetryKeepsLockThroughRuntimeWork() throws {
+    struct Contended: Error {}
+    let root = owner.lastVerifiedPath
+    // Model the binding left by an interrupted first launch on a non-startup volume.
+    try execute("UPDATE environments SET startup = 0")
+    let original = try #require(try registry.record(id: owner.id))
+    #expect(try registry.lookup(at: root) == .reconcile(original))
+    #expect(throws: RegistryError.self) {
+      try registry.withProvisionedEnvironment(at: root) { _ in
+        Issue.record("Missing confirmation")
+      }
+    }
+
+    let contender = EnvironmentRegistry(directory: directory) { throw Contended() }
+    var checked = false
+    func resolveLiveUse() throws {
+      let before = try registry.record(id: original.id)
+      #expect(before == original)
+      #expect(throws: Contended.self) { try contender.provision(at: root) }
+      checked = true
+    }
+
+    let result = try registry.withProvisionedEnvironment(
+      at: root, confirming: original, resolveLiveUse: resolveLiveUse
+    ) { current in
+      #expect(checked)
+      let after = try registry.record(id: original.id)
+      #expect(after == current)
+      #expect(throws: Contended.self) { try contender.provision(at: root) }
+      return current
+    }
+    #expect(result == owner)
+  }
+
+  @Test(arguments: [false, true])
+  func liveUseResolutionRequiresCurrentEvidenceBeforeAndAfter(reconciling: Bool) throws {
+    let root = owner.lastVerifiedPath
+    if reconciling { try execute("UPDATE environments SET startup = 0") }
+    let original = try #require(try registry.record(id: owner.id))
+    var calls = 0
+    func resolveLiveUse() throws {
+      calls += 1
+      // A separate connection can write during this potentially slow check.
+      try execute("UPDATE environments SET history = 1")
+    }
+
+    // The first attempt finds changed evidence after the check. The retry must
+    // reject the stale record before touching any resources.
+    for _ in 0..<2 {
+      #expect(throws: RegistryError.self) {
+        if reconciling {
+          _ = try registry.reconcile(original, at: root, resolveLiveUse: resolveLiveUse)
+        } else {
+          try registry.detach(original, resolveLiveUse: resolveLiveUse)
+        }
+      }
+    }
+    #expect(calls == 1)
+    let stored = try #require(try registry.record(id: owner.id))
+    #expect(stored.active)
+    #expect(stored.adverseHistory == .deletion)
+    #expect(stored.onStartupDataVolume == original.onStartupDataVolume)
+  }
+
   @Test func concurrentPublicationCannotBeMistakenForAnOrphanJournal() throws {
     // The first inspection sees an empty directory. Before the second one a
     // different writer publishes a complete database and opens a journal.
@@ -176,7 +240,7 @@ final class RegistryDatabaseTests {
     let query = "SELECT * FROM environments"
     try #require(sqlite3_exec(blocker, "BEGIN; " + query, nil, nil, nil) == SQLITE_OK)
     let writer = Task.detached {
-      if reconciling { return try store.reconcile(original, at: path) }
+      if reconciling { return try store.reconcile(original, at: path, resolveLiveUse: {}) }
       return try store.provision(at: path)
     }
 

@@ -114,6 +114,28 @@ import Testing
 
     enum Mutation: CaseIterable { case detach, reconcile, deletion }
 
+    @Test func queuedDetachChecksForResourcesCreatedByProvisioning() async throws {
+      struct StillInUse: Error {}
+      let holder = Worker(root, name: "holder")
+      try holder.signal("start")
+      async let running: Void = holder.run()
+      try await holder.wait(for: "response")
+      let original = try owner(at: root)
+      let resource = sandbox.appending(original.id.uuidString)
+      try #require(!files.fileExists(atPath: resource.string))
+
+      let writer = EnvironmentRegistry(directory: sandbox.appending("registry")) {
+        try holder.signal("release")
+      }
+      #expect(throws: StillInUse.self) {
+        try writer.detach(original) {
+          if self.files.fileExists(atPath: resource.string) { throw StillInUse() }
+        }
+      }
+      try await running
+      #expect(try owner(at: root) == original)
+    }
+
     @Test(arguments: Mutation.allCases)
     func lifecycleChangesWaitForProvisioning(_ mutation: Mutation) async throws {
       let holder = Worker(root, name: "holder")
@@ -128,12 +150,12 @@ import Testing
       }
       switch mutation {
       case .detach:
-        try writer.detach(original)
+        try writer.detach(original, resolveLiveUse: {})
         #expect(try registry.record(id: original.id)?.active == false)
       case .reconcile:
         let moved = sandbox.appending("moved")
         try files.moveItem(atPath: root.string, toPath: moved.string)
-        let updated = try writer.reconcile(original, at: moved)
+        let updated = try writer.reconcile(original, at: moved, resolveLiveUse: {})
         #expect(try owner(at: moved) == updated)
         #expect(updated.id == original.id)
       case .deletion:
